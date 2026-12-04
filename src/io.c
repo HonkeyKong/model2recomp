@@ -41,15 +41,27 @@ static uint8_t s_dpram[0x1000];
 #define DPRAM_GUN     0x80  /* P1 Y, P1 X, P2 Y, P2 X, then offscreen flags */
 
 /*
- * Lightgun calibration, from MAME's vcop input ports. The gun reports 10-bit
- * values over these ranges rather than 0..screen, and the game's crosshair
- * maths assumes them.
+ * Lightgun calibration. The gun reports 10-bit values over these ranges
+ * rather than 0..screen, and the game's crosshair maths assumes them. The
+ * default is Virtua Cop's, from MAME's vcop input ports; each gun game has
+ * its own, so MODEL2_GUN_RANGE=xmin,xmax,ymin,ymax replaces it.
  */
-#define GUN_X_MIN 0x083
-#define GUN_X_MAX 0x276
-#define GUN_Y_MIN 0x024
-#define GUN_Y_MAX 0x1A9
+static uint16_t GUN_X_MIN = 0x083, GUN_X_MAX = 0x276;
+static uint16_t GUN_Y_MIN = 0x024, GUN_Y_MAX = 0x1A9;
 #define GUN_BORDER 0.05f    /* fraction of range that counts as off-screen */
+
+/* The guns as the game last saw them, in gun units, and the off-screen byte
+ * (0xFC | per-player bits). The DPRAM copy and the CRX serial port both
+ * read these. */
+static uint16_t s_gun_x[2], s_gun_y[2];
+static uint8_t  s_gun_offscreen = 0xFC;
+
+/* CRX gun games read the guns over the 315-5649's serial channel 2, through
+ * a mux on the lightgun interface board (837-12079): the game writes an
+ * index, then reads one byte. Off unless MODEL2_GUN_SERIAL is set, so a game
+ * without guns keeps reading an idle line. */
+static bool    s_gun_serial;
+static uint8_t s_gun_mux;
 
 /* Lamp output */
 static uint8_t s_lamp_state = 0;
@@ -68,6 +80,20 @@ void io_init(void)
     s_dpram[DPRAM_IN2] = 0xFF;
     s_dpram[DPRAM_IN3] = 0xFF;
     s_lamp_state = 0;
+
+    const char *e = getenv("MODEL2_GUN_RANGE");
+    unsigned a, b, c, d;
+    if (e && sscanf(e, "%u,%u,%u,%u", &a, &b, &c, &d) == 4 && a < b && c < d &&
+        b < 0x400 && d < 0x400) {
+        GUN_X_MIN = (uint16_t)a; GUN_X_MAX = (uint16_t)b;
+        GUN_Y_MIN = (uint16_t)c; GUN_Y_MAX = (uint16_t)d;
+        printf("[io] Gun range X %u-%u, Y %u-%u\n", a, b, c, d);
+    } else if (e) {
+        fprintf(stderr, "[io] MODEL2_GUN_RANGE=%s ignored: want "
+                "xmin,xmax,ymin,ymax under 1024\n", e);
+    }
+    s_gun_serial = getenv("MODEL2_GUN_SERIAL") != NULL;
+    s_gun_mux = 0;
 
     printf("[io] I/O board initialized\n");
 }
@@ -188,6 +214,9 @@ void io_update_dpram(uint16_t screen_w, uint16_t screen_h)
             gy = GUN_Y_MIN;
         }
 
+        s_gun_x[p] = gx;
+        s_gun_y[p] = gy;
+
         uint32_t base = DPRAM_GUN + p * 4;
         s_dpram[base + 0] = (uint8_t)gy;
         s_dpram[base + 1] = (uint8_t)(gy >> 8);
@@ -199,6 +228,18 @@ void io_update_dpram(uint16_t screen_w, uint16_t screen_h)
     }
 
     s_dpram[DPRAM_GUN + 8] = offscreen;
+    s_gun_offscreen = offscreen;
+}
+
+/* One byte through the gun mux (MAME model2_state::lightgun_mux_r): indexes
+ * 0-7 are the low and high bytes of P1 Y, P1 X, P2 Y, P2 X; anything higher
+ * reads the off-screen flags. */
+static uint8_t gun_mux_read(void)
+{
+    if (s_gun_mux >= 8) return s_gun_offscreen;
+    int p = s_gun_mux >> 2;
+    uint16_t v = (s_gun_mux & 2) ? s_gun_x[p] : s_gun_y[p];
+    return (s_gun_mux & 1) ? (uint8_t)(v >> 8) : (uint8_t)v;
 }
 
 void lamp_output_write(uint8_t data)
@@ -254,14 +295,25 @@ uint8_t sega5649_read(uint8_t offset)
          * Over Rev polling port A twelve thousand times a run. */
         if (offset == 1)
             return eeprom93c46_port_b(io_get_input(0));
-        /* Port G in counter mode reads four 16-bit counters; nothing here
-         * drives them, so it falls through to the ordinary port read. */
-        if (s_5649_config & (1u << offset))
-            return io_get_input(offset < 4 ? offset : 0);
-        return s_5649_port[offset];
+        if (!(s_5649_config & (1u << offset)))
+            return s_5649_port[offset];
+        /* MAME's model2a/b/c: port C is IN1 (player 1, or both guns'
+         * triggers), port D is IN2, port G the SW3 DIP bank. Port G in
+         * counter mode reads four 16-bit counters; nothing here drives them,
+         * so it reads as the DIPs. */
+        switch (offset) {
+        case 2:  return io_get_input(1);
+        case 3:  return io_get_input(2);
+        case 6:  return 0xFF;               /* SW3, all off */
+        default: return io_get_input(0);
+        }
 
-    /* RS-422 receive. No satellite cabinet on the other end. */
-    case 0x0B: case 0x0C:
+    /* RS-422 receive. Channel 2 is the gun mux on a gun game; otherwise
+     * there is no satellite cabinet on the other end. */
+    case 0x0C:
+        if (s_gun_serial) return gun_mux_read();
+        return 0xFF;
+    case 0x0B:
         return 0xFF;
 
     /* RS-422 status. MAME hardcodes "receive buffers full, transmit buffers
@@ -294,6 +346,7 @@ void sega5649_write(uint8_t offset, uint8_t data)
     case 0x08: s_5649_config = data; break;      /* port direction */
     case 0x0E: s_5649_mode = data; break;        /* counter / RS-422 mode */
     case 0x0F: s_5649_analog_ch = (uint8_t)(data & 7); break;
+    case 0x0A: s_gun_mux = data; break;          /* serial ch2 out: gun mux */
     default: break;                              /* serial out, unmodelled */
     }
 }
