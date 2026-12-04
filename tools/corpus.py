@@ -498,6 +498,7 @@ def stage_run(sets, args, st):
         backup = operator_backup(name)
         if backup:
             e["MODEL2_BACKUP"] = backup
+        e.update(set_env(name))
         t0 = time.time()
         code, log = run([exe, roms, rec.get("desc", name),
                          str(BOARD_ARG.get(rec.get("board"), 0))],
@@ -722,6 +723,24 @@ def stage_report(sets, args, st):
 
 def hints_path(name):
     return os.path.join(set_dir(name), "hints.txt")
+
+
+def set_env(name):
+    """KEY=VALUE lines from corpus/<set>/env.txt, for the run stage.
+
+    Per-set runtime settings (MODEL2_FUNCSLOTS, MODEL2_GUEST_JMP, ...) carry
+    guest addresses, which are facts about one ROM; they live beside its
+    hints in the gitignored corpus directory rather than in this file.
+    """
+    path = os.path.join(set_dir(name), "env.txt")
+    env = {}
+    if os.path.exists(path):
+        for line in open(path, encoding="utf-8"):
+            line = line.strip()
+            if line and not line.startswith("#") and "=" in line:
+                k, v = line.split("=", 1)
+                env[k.strip()] = v.strip()
+    return env
 
 
 # Discovery's A/B is only as good as its measurement; see stage_discover.

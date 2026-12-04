@@ -5,8 +5,10 @@
  * Uses open addressing with linear probing.
  */
 
+#include <setjmp.h>
 #include "model2recomp/func_table.h"
 #include "model2recomp/i960.h"
+#include "model2recomp/bus.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -122,6 +124,7 @@ typedef struct {
     bool        occupied;
 } table_entry_t;
 
+static void guest_jmp_config(void);
 static table_entry_t s_table[TABLE_SIZE_MAX];
 static int s_call_depth = 0;
 
@@ -181,6 +184,7 @@ void func_table_init(void)
     }
     s_call_depth = 0;
     s_miss_count = 0;
+    guest_jmp_config();
     if (getenv("MODEL2_RING")) atexit(func_table_dump_ring);
     /* Always, not only under MODEL2_RING: a crash is the case where this
      * costs nothing and is the only record of what happened. */
@@ -228,6 +232,142 @@ i960_func_t func_table_lookup(uint32_t i960_addr)
     }
 
     return NULL;
+}
+
+/* ---- Guest setjmp/longjmp ----
+ *
+ * Some games run their own task scheduler on the i960 with setjmp/longjmp:
+ * setjmp records the caller's frame (PFP, SP, RIP and FP) after a flushreg,
+ * and longjmp writes that record over a frame on the stack and returns into
+ * it. The lifted C cannot follow that - its "ret" goes back to whichever C
+ * function called it - so the runtime does it natively when told which three
+ * functions are involved:
+ *
+ *   MODEL2_GUEST_JMP=<setjmp>,<longjmp>,<caller>
+ *
+ * <caller> is the function that calls setjmp and stays live while the jumps
+ * happen (a scheduler loop). Dispatching it takes a native setjmp. A guest
+ * longjmp whose record names that frame unwinds the C stack back there,
+ * restores the frame and continues at the record's return address, which
+ * must therefore be a lifted entry point (give it to the lifter as a hint).
+ * A longjmp to any other frame runs the lifted code as before.
+ *
+ * Nothing here knows a game; the addresses come from the caller's
+ * environment. */
+
+typedef struct jcatch {
+    jmp_buf        jb;
+    uint32_t       fp;              /* guest frame of <caller> */
+    uint32_t       locals[16];      /* its locals, as setjmp saw them */
+    bool           have_locals;
+    uint32_t       buf;             /* the guest jmp_buf being resumed */
+    uint32_t       value;
+    int            depth;
+    struct jcatch *up;
+} jcatch_t;
+
+static uint32_t  s_jmp_set, s_jmp_long, s_jmp_caller;
+static jcatch_t *s_jcatch;
+
+static void guest_jmp_config(void)
+{
+    const char *e = getenv("MODEL2_GUEST_JMP");
+    s_jmp_set = s_jmp_long = s_jmp_caller = 0;
+    s_jcatch = NULL;
+    if (!e) return;
+    char *end;
+    uint32_t a = (uint32_t)strtoul(e, &end, 0);
+    if (*end != ',') goto bad;
+    uint32_t b = (uint32_t)strtoul(end + 1, &end, 0);
+    if (*end != ',') goto bad;
+    uint32_t c = (uint32_t)strtoul(end + 1, &end, 0);
+    if (*end) goto bad;
+    s_jmp_set = a; s_jmp_long = b; s_jmp_caller = c;
+    printf("[func_table] guest setjmp 0x%08X, longjmp 0x%08X, caller 0x%08X\n",
+           a, b, c);
+    return;
+bad:
+    fprintf(stderr, "[func_table] MODEL2_GUEST_JMP=%s ignored: want "
+            "<setjmp>,<longjmp>,<caller>\n", e);
+}
+
+/* What the i960's flushreg does: write every cached frame out to its place
+ * on the stack. The lifter treats flushreg as a no-op because ordinary code
+ * never looks, but setjmp reads its caller's frame back from memory. */
+static void flush_rcache(void)
+{
+    /* The i960 keeps a frame's return IP in that frame's own r2: the address
+     * its outgoing call returns to. i960_do_call puts it in the callee's r2
+     * instead, so each cached frame's r2 is still its own return address.
+     * Write the hardware layout: the next frame up's r2, or the current one
+     * for the newest. */
+    for (int i = 0; i < g_i960.rcache_pos; i++) {
+        uint32_t rip = (i + 1 < g_i960.rcache_pos) ? g_i960.rcache[i + 1][2]
+                                                    : g_i960.r[2];
+        for (int j = 0; j < 16; j++)
+            bus_write32(g_i960.rcache_frame_addr[i] + j * 4,
+                        j == 2 ? rip : g_i960.rcache[i][j]);
+    }
+}
+
+/* Called on entry to <setjmp>, after its frame is made: the newest cached
+ * frame is its caller's. Keep those locals for the catch that owns it. */
+static void guest_setjmp_enter(void)
+{
+    flush_rcache();
+    int top = g_i960.rcache_pos - 1;
+    if (top < 0) return;
+    for (jcatch_t *k = s_jcatch; k; k = k->up) {
+        if (k->fp == g_i960.rcache_frame_addr[top]) {
+            memcpy(k->locals, g_i960.rcache[top], sizeof(k->locals));
+            k->locals[2] = g_i960.r[2];     /* hardware layout, as above */
+            k->have_locals = true;
+            return;
+        }
+    }
+}
+
+/* Called on entry to <longjmp>. Does not return if a catch owns the frame. */
+static void guest_longjmp_enter(void)
+{
+    uint32_t buf = I960_G(0);
+    uint32_t fp  = bus_read32(buf + 0xC) & ~0x3Fu;
+    for (jcatch_t *k = s_jcatch; k; k = k->up) {
+        if (k->fp == fp) {
+            k->buf = buf;
+            k->value = I960_G(1);
+            longjmp(k->jb, 1);
+        }
+    }
+    flush_rcache();     /* no catch: let the lifted code read real frames */
+}
+
+/* Put the guest back into <caller>'s frame as longjmp left it. */
+static uint32_t guest_resume(jcatch_t *k)
+{
+    uint32_t buf = k->buf;
+
+    /* Frames below the target are the callers <caller> will return into;
+     * they go to memory, where a ret with an empty cache looks. Frames
+     * above it are dead. */
+    for (int i = 0; i < g_i960.rcache_pos; i++)
+        if (g_i960.rcache_frame_addr[i] < k->fp)
+            for (int j = 0; j < 16; j++)
+                bus_write32(g_i960.rcache_frame_addr[i] + j * 4,
+                            g_i960.rcache[i][j]);
+    g_i960.rcache_pos = 0;
+
+    if (k->have_locals)
+        memcpy(g_i960.r, k->locals, sizeof(k->locals));
+    else
+        for (int j = 0; j < 16; j++)
+            g_i960.r[j] = bus_read32(k->fp + j * 4);
+    g_i960.r[0] = bus_read32(buf + 0x0);     /* PFP */
+    g_i960.r[1] = bus_read32(buf + 0x4);     /* SP  */
+    g_i960.r[2] = bus_read32(buf + 0x8);     /* RIP */
+    I960_FP     = k->fp;
+    I960_G(0)   = k->value;
+    return g_i960.r[2];
 }
 
 /* MODEL2_TRACE=N prints the first N dispatches, indented by call depth.
@@ -290,7 +430,43 @@ bool func_table_call(uint32_t i960_addr)
     uint32_t prev = g_cur_func; g_cur_func = i960_addr;
     uint32_t sp_in = g_i960.r[1];
 
-    func();
+    if (i960_addr == s_jmp_set && s_jmp_set)
+        guest_setjmp_enter();
+    else if (i960_addr == s_jmp_long && s_jmp_long)
+        guest_longjmp_enter();
+
+    if (i960_addr == s_jmp_caller && s_jmp_caller) {
+        /* Everything the resumed path reads lives in k, which setjmp's
+         * caveat about locals does not touch: it is not modified between
+         * setjmp and longjmp in this frame. */
+        jcatch_t k;
+        memset(&k, 0, sizeof(k));
+        k.fp = I960_FP;
+        k.depth = s_call_depth;
+        k.up = s_jcatch;
+        s_jcatch = &k;
+        if (setjmp(k.jb)) {
+            s_call_depth = k.depth;
+            g_cur_func = i960_addr;
+            s_jcatch = &k;
+            uint32_t ip = guest_resume(&k);
+            i960_func_t cont = func_table_lookup(ip);
+            if (cont) {
+                cont();
+            } else {
+                static int told;
+                if (told++ < 4)
+                    fprintf(stderr, "[func_table] longjmp resumes at 0x%08X, "
+                            "which is not a lifted entry - add it as a hint\n", ip);
+                i960_do_ret();
+            }
+        } else {
+            func();
+        }
+        s_jcatch = k.up;
+    } else {
+        func();
+    }
 
     /*
      * MODEL2_LEAK names functions that return with the guest stack higher than
