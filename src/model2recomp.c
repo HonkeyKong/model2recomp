@@ -486,15 +486,20 @@ uint32_t model2recomp_field_sync(void)
         model2recomp_dispatch_irq();
 
         /* MODEL2_SHOT_EVERY=N writes <MODEL2_SCREENSHOT>.<field>.ppm every N
-         * fields, so one run can sample a whole attract cycle. */
+         * fields, so one run can sample a whole attract cycle.
+         * MODEL2_SHOT_FROM=F starts at field F, so N=1 can capture a short
+         * run of consecutive fields without writing thousands before it. */
         {
-            static long every = -1;
+            static long every = -1, from = 0;
             if (every < 0) {
                 const char *e = getenv("MODEL2_SHOT_EVERY");
                 every = e ? strtol(e, NULL, 10) : 0;
+                const char *f = getenv("MODEL2_SHOT_FROM");
+                from = f ? strtol(f, NULL, 10) : 0;
             }
             const char *shot = getenv("MODEL2_SCREENSHOT");
-            if (every > 0 && shot && (s_fields_done % every) == 0) {
+            if (every > 0 && shot && s_fields_done >= from &&
+                ((s_fields_done - from) % every) == 0) {
                 char path[1024];
                 snprintf(path, sizeof(path), "%s.%05ld.ppm", shot, s_fields_done);
                 model2recomp_save_ppm(path);

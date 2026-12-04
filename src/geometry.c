@@ -1088,21 +1088,35 @@ void geo_parse(void)
 
     geo_frame_start();
 
-    /* MODEL2_GEOTRACE=N prints parse N command by command: buffer offset,
+    /* MODEL2_GEOTRACE=N (or N-M) prints parse N command by command: buffer offset,
      * opcode word, command number. The first line that makes no sense is
      * where the list went wrong. */
-    static long s_trace_parse = -2;
-    if (s_trace_parse == -2) {
+    static long s_trace_from = -2, s_trace_to = -1;
+    if (s_trace_from == -2) {
+        /* N, or N-M for a range of parses. */
         const char *e = getenv("MODEL2_GEOTRACE");
-        s_trace_parse = e ? atol(e) : -1;
+        s_trace_from = e ? atol(e) : -1;
+        const char *dash = e ? strchr(e, '-') : NULL;
+        s_trace_to = dash ? atol(dash + 1) : s_trace_from;
     }
-    bool trace = (long)g_geo_parses == s_trace_parse;
+    bool trace = (long)g_geo_parses >= s_trace_from &&
+                 (long)g_geo_parses <= s_trace_to;
+    if (trace)
+        fprintf(stderr, "[geotrace] parse %u rd %05X\n", g_geo_parses,
+                (unsigned)((in.p - base) * 4));
 
     while (!end_code && shas(&in, 1) && op_count++ < 0x8000) {
-        if (trace)
-            fprintf(stderr, "[geotrace] %05X %08X cmd %02X\n",
+        if (trace) {
+            fprintf(stderr, "[geotrace] %05X %08X cmd %02X",
                     (unsigned)((in.p - base) * 4), in.p[0],
                     (unsigned)((in.p[0] >> 23) & 0x1F));
+            /* Matrix writes: the 12 floats that follow. */
+            if (((in.p[0] >> 23) & 0xF) == 0x0B && !(in.p[0] & 0x80000000u) &&
+                shas(&in, 13))
+                for (int k = 1; k <= 12; k++)
+                    fprintf(stderr, " %.3f", u2f(in.p[k]));
+            fprintf(stderr, "\n");
+        }
         uint32_t opcode = sread(&in);
 
         /* The high bit makes it a jump rather than a command. */
