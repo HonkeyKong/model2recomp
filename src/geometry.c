@@ -1088,7 +1088,21 @@ void geo_parse(void)
 
     geo_frame_start();
 
+    /* MODEL2_GEOTRACE=N prints parse N command by command: buffer offset,
+     * opcode word, command number. The first line that makes no sense is
+     * where the list went wrong. */
+    static long s_trace_parse = -2;
+    if (s_trace_parse == -2) {
+        const char *e = getenv("MODEL2_GEOTRACE");
+        s_trace_parse = e ? atol(e) : -1;
+    }
+    bool trace = (long)g_geo_parses == s_trace_parse;
+
     while (!end_code && shas(&in, 1) && op_count++ < 0x8000) {
+        if (trace)
+            fprintf(stderr, "[geotrace] %05X %08X cmd %02X\n",
+                    (unsigned)((in.p - base) * 4), in.p[0],
+                    (unsigned)((in.p[0] >> 23) & 0x1F));
         uint32_t opcode = sread(&in);
 
         /* The high bit makes it a jump rather than a command. */

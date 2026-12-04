@@ -95,7 +95,14 @@ static void geo_push(uint32_t data)
     g_geo_pushes++;
     if (s_geo_write_addr < g_geo_wr_lo) g_geo_wr_lo = s_geo_write_addr;
     if (s_geo_write_addr > g_geo_wr_hi) g_geo_wr_hi = s_geo_write_addr;
-    bus_bufferram_write32(s_geo_write_addr, data);
+    /* The write address is 20 bits but buffer RAM is 128KB. MAME stores
+     * through it unmasked, so a push past 0x20000 never lands where the parser
+     * reads; masking it instead wraps onto offset 0. The House of the Dead
+     * builds lists past the end in play, and the wrap wrote vertex data over
+     * the list it had just published, which the parser then read as commands.
+     * Drop those words rather than wrap them. */
+    if (s_geo_write_addr < 0x20000)
+        bus_bufferram_write32(s_geo_write_addr, data);
     s_geo_write_addr += 4;
 }
 
