@@ -698,7 +698,10 @@ uint32_t bus_read32(uint32_t addr)
      * 0x11400000 on a 16-bit lane rather than a 32-bit one. A 2B game writing
      * its textures there was writing into nothing. */
     if (is_crx() && addr >= 0x11400000 && addr < 0x11410000) {
-        return (uint32_t)lumaram_read((addr - 0x11400000) >> 1);
+        /* umask16(0x00ff): one luma byte in the low half of each 16-bit
+         * lane, so a 32-bit word carries two entries. */
+        uint32_t i = ((addr & ~3u) - 0x11400000) >> 1;
+        return (uint32_t)lumaram_read(i) | ((uint32_t)lumaram_read(i + 1) << 16);
     }
     if (is_crx() && addr >= 0x11000000 && addr < 0x11400000) {
         int bank; uint32_t index;
@@ -1049,7 +1052,12 @@ void bus_write32(uint32_t addr, uint32_t val)
 
     /* CRX video board: see bus_read32. */
     if (is_crx() && addr >= 0x11400000 && addr < 0x11410000) {
-        lumaram_write((addr - 0x11400000) >> 1, (uint8_t)val);
+        /* Two entries per word, bits 0-7 and 16-23; see bus_read32. Writing
+         * only the first left every other luma entry unset, which showed up
+         * as grain across every textured surface. */
+        uint32_t i = ((addr & ~3u) - 0x11400000) >> 1;
+        lumaram_write(i, (uint8_t)val);
+        lumaram_write(i + 1, (uint8_t)(val >> 16));
         return;
     }
     if (is_crx() && addr >= 0x11000000 && addr < 0x11400000) {
