@@ -22,6 +22,7 @@ add_library(model2recomp STATIC
     src/video.c
     src/geometry.c
     src/copro.c
+    src/tgpx4.c
     src/sound.c
     src/io.c
     src/timer.c

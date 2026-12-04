@@ -13,6 +13,7 @@
  */
 
 #include "model2recomp/copro.h"
+#include "model2recomp/tgpx4.h"
 #include "model2recomp/bus.h"
 
 #include <math.h>
@@ -83,9 +84,20 @@ static uint32_t  s_data_words;
  * find an empty FIFO, which is at least a state the hardware can be in. */
 static bool s_have_mb86233 = true;
 
+/* 2C-CRX: the MB86235 in tgpx4.c takes the ports instead. */
+static bool s_have_tgpx4 = false;
+
 void copro_set_variant(model2_variant_t v)
 {
     s_have_mb86233 = (v == MODEL2_ORIGINAL || v == MODEL2A_CRX);
+    s_have_tgpx4   = (v == MODEL2C_CRX);
+    if (s_have_tgpx4) tgpx4_init();
+}
+
+uint32_t copro_data_word(uint32_t index)
+{
+    if (!s_data || !s_data_words) return 0;
+    return s_data[index & (s_data_words - 1)];
 }
 
 static bool      s_booted;
@@ -954,6 +966,11 @@ void copro_ctl_write(uint32_t data)
         if (data & 0x80000000) {
             s_upload_cnt = 0;
             s_booted = false;
+            if (s_have_tgpx4) tgpx4_halt();
+        } else if (s_have_tgpx4) {
+            printf("[copro] Booting TGPx4, %u instructions of microcode\n",
+                   s_upload_cnt / 2);
+            tgpx4_boot();
         } else {
             printf("[copro] Booting TGP, %u dwords of microcode\n", s_upload_cnt);
             copro_reset();
@@ -971,22 +988,31 @@ uint32_t copro_ctl_read(void)
 void copro_function_write(uint32_t offset, uint32_t data)
 {
     uint32_t a = (offset >> 2) & 0xFF;
-    fifo_push(s_in, &s_in_head, s_in_tail, (data & 0x800FFFFF) | (a << 23));
+    uint32_t v = (data & 0x800FFFFF) | (a << 23);
+    if (s_have_tgpx4) { tgpx4_fifo_push(v); return; }
+    fifo_push(s_in, &s_in_head, s_in_tail, v);
 }
 
 void copro_fifo_write(uint32_t data)
 {
     if (s_ctl & 0x80000000) {
+        if (s_have_tgpx4) {
+            tgpx4_upload(s_upload_cnt++, data);
+            return;
+        }
         if (s_upload_cnt < 0x1000)
             s_prog[s_upload_cnt] = data;
         s_upload_cnt++;
         return;
     }
+    if (s_have_tgpx4) { tgpx4_fifo_push(data); return; }
     fifo_push(s_in, &s_in_head, s_in_tail, data);
 }
 
 uint32_t copro_fifo_read(void)
 {
+    if (s_have_tgpx4)
+        return tgpx4_fifo_pop();
     if (!s_have_mb86233)
         return 0;
     copro_pump();
@@ -999,6 +1025,12 @@ uint32_t copro_fifo_read(void)
 
 bool copro_output_empty(void)
 {
+    if (s_have_tgpx4)
+        return tgpx4_output_empty();
+    /* Not on a board without this DSP: copro_fifo_read already refuses, and
+     * pumping here ran another chip's microcode on this core. */
+    if (!s_have_mb86233)
+        return true;
     copro_pump();
     return s_out_head == s_out_tail;
 }

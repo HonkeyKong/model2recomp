@@ -46,7 +46,18 @@ BSD-3-Clause — ported from MAME
                                 (c) R. Belmont; Olivier Galibert; ElSemi;
                                     Angelo Salese; Matthew Daniels
 
-    src/video.c                 sega/model2.cpp, sega/model2_v.cpp
+    src/tgpx4.c                 cpu/mb86235/mb86235ops.cpp, mb86235.cpp
+    include/model2recomp/tgpx4.h  (MB86235 interpreter: ALU, multiplier,
+                                   transfers, addressing, control flow)
+                                (c) Angelo Salese; ElSemi; Ville Linde;
+                                    Matthew Daniels
+
+                                sega/model2.cpp
+                                  (2C program upload, external data map)
+                                (c) R. Belmont; Olivier Galibert; ElSemi;
+                                    Angelo Salese; Matthew Daniels
+
+    src/video.c                sega/model2.cpp, sega/model2_v.cpp
                                   (geo port registers, frame composition,
                                    video control register)
                                 (c) R. Belmont; Olivier Galibert; ElSemi;

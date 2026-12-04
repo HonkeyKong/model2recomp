@@ -29,8 +29,15 @@
  * accidentally shielding them. Raising this is the second half of a fix whose
  * first half is the lifter not emitting those functions - see
  * docs/technical/porting-targets.md. */
-#define TABLE_SIZE 8192
-#define TABLE_MASK (TABLE_SIZE - 1)
+#define TABLE_SIZE_DEFAULT 8192
+/* MODEL2_FUNCSLOTS raises it per run, for a game known to need more (The
+ * House of the Dead lifts to 8,259). A power of two up to TABLE_SIZE_MAX; the
+ * default stays where it is for the reason above. */
+#define TABLE_SIZE_MAX     65536
+#define PROF_MASK          8191u
+
+static int      s_table_size = TABLE_SIZE_DEFAULT;
+static uint32_t s_table_mask = TABLE_SIZE_DEFAULT - 1;
 
 /* The recursion guard, and it is a guard rather than a model of anything: the
  * i960's own call depth is bounded by its stack, not by a counter here.
@@ -115,7 +122,7 @@ typedef struct {
     bool        occupied;
 } table_entry_t;
 
-static table_entry_t s_table[TABLE_SIZE];
+static table_entry_t s_table[TABLE_SIZE_MAX];
 static int s_call_depth = 0;
 
 static int func_table_max_depth(void)
@@ -153,12 +160,25 @@ static inline uint32_t hash_addr(uint32_t addr)
     addr ^= addr >> 16;
     addr *= 0x45d9f3b;
     addr ^= addr >> 16;
-    return addr & TABLE_MASK;
+    return addr;
 }
 
 void func_table_init(void)
 {
     memset(s_table, 0, sizeof(s_table));
+    {
+        const char *e = getenv("MODEL2_FUNCSLOTS");
+        long n = e ? strtol(e, NULL, 0) : 0;
+        if (n > 0 && n <= TABLE_SIZE_MAX && (n & (n - 1)) == 0) {
+            s_table_size = (int)n;
+        } else {
+            if (e)
+                fprintf(stderr, "[func_table] MODEL2_FUNCSLOTS=%s ignored: "
+                        "want a power of two up to %d\n", e, TABLE_SIZE_MAX);
+            s_table_size = TABLE_SIZE_DEFAULT;
+        }
+        s_table_mask = (uint32_t)s_table_size - 1;
+    }
     s_call_depth = 0;
     s_miss_count = 0;
     if (getenv("MODEL2_RING")) atexit(func_table_dump_ring);
@@ -167,15 +187,15 @@ void func_table_init(void)
     signal(SIGSEGV, ring_on_fault);
     signal(SIGABRT, ring_on_fault);
     if (getenv("MODEL2_PROFILE")) atexit(prof_dump);
-    printf("[func_table] Initialized (%d slots)\n", TABLE_SIZE);
+    printf("[func_table] Initialized (%d slots)\n", s_table_size);
 }
 
 void func_table_register(uint32_t i960_addr, i960_func_t func)
 {
-    uint32_t idx = hash_addr(i960_addr);
+    uint32_t idx = hash_addr(i960_addr) & s_table_mask;
 
-    for (int i = 0; i < TABLE_SIZE; i++) {
-        uint32_t probe = (idx + i) & TABLE_MASK;
+    for (int i = 0; i < s_table_size; i++) {
+        uint32_t probe = (idx + i) & s_table_mask;
         if (!s_table[probe].occupied || s_table[probe].addr == i960_addr) {
             s_table[probe].addr = i960_addr;
             s_table[probe].func = func;
@@ -191,16 +211,16 @@ void func_table_register(uint32_t i960_addr, i960_func_t func)
     if (!told) {
         told = true;
         fprintf(stderr, "[func_table] ERROR: table full at %d slots, starting "
-                "with 0x%08X - raise TABLE_SIZE\n", TABLE_SIZE, i960_addr);
+                "with 0x%08X - set MODEL2_FUNCSLOTS higher\n", s_table_size, i960_addr);
     }
 }
 
 i960_func_t func_table_lookup(uint32_t i960_addr)
 {
-    uint32_t idx = hash_addr(i960_addr);
+    uint32_t idx = hash_addr(i960_addr) & s_table_mask;
 
-    for (int i = 0; i < TABLE_SIZE; i++) {
-        uint32_t probe = (idx + i) & TABLE_MASK;
+    for (int i = 0; i < s_table_size; i++) {
+        uint32_t probe = (idx + i) & s_table_mask;
         if (!s_table[probe].occupied)
             return NULL;
         if (s_table[probe].addr == i960_addr)
@@ -260,9 +280,9 @@ bool func_table_call(uint32_t i960_addr)
                      ? g_cur_func : i960_addr;
         if (s_watch_fn && i960_addr != s_watch_fn)
             key = 0;
-        uint32_t h = hash_addr(key);
+        uint32_t h = hash_addr(key) & PROF_MASK;
         while (s_prof_addr[h] && s_prof_addr[h] != key)
-            h = (h + 1) & TABLE_MASK;
+            h = (h + 1) & PROF_MASK;
         s_prof_addr[h] = key;
         s_prof_hits[h]++;
     }
