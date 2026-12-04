@@ -939,6 +939,10 @@ def interrupt_handlers(data, max_size, data_rom=None):
     return handlers
 
 
+# disasm_one's spellings for an opcode it has no name for.
+_UNDECODED = ('mem_', 'reg_', 'cobr_', 'ctrl_', '.word')
+
+
 def discover_functions(data, max_size, data_rom=None, hints=None):
     """Find all function entry points.
 
@@ -995,10 +999,16 @@ def discover_functions(data, max_size, data_rom=None, hints=None):
     # pointer, since nothing in the code names its address either. The whole
     # scene renderer hung off one of them.
     after_ret = False
+    # Second words of two-word instructions that decoded as a real opcode. A
+    # branch cannot land on one, so a branch that does was decoded out of
+    # data. See the filter after the sweep.
+    mid_insn = set()
     while offset < max_size:
         text, size, is_call, is_branch, target = disasm_one(data, offset, offset)
         word = struct.unpack_from('<I', data, offset)[0]
         op = (word >> 24) & 0xFF
+        if size == 8 and not text.startswith(_UNDECODED):
+            mid_insn.add(offset + 4)
         # call (0x09) and bal (0x0B) both name a procedure entry; bal is the
         # leaf-call form used heavily by the Sega runtime library.
         is_entry = is_call or op == 0x0B
@@ -1059,6 +1069,21 @@ def discover_functions(data, max_size, data_rom=None, hints=None):
         if op == 0x0A or op == 0x84:
             after_ret = True
         offset += size
+
+    # A branch into the middle of an instruction comes from data that happened
+    # to decode as a compare-and-branch. HOTD keeps ASCII string tables between
+    # its routines, and the pair at 0x79494 reads as "cmpobl 14, r13, 0x78800" -
+    # the displacement word of "lda 0x0A801515, g8", whose top byte is the ret
+    # opcode. Restored below as a cross-function target, that word became a
+    # function which returned at once, and the routine it cut in half never
+    # sent the matrix pop after it: everything drawn later in the frame landed
+    # in world space and the camera chased its own target.
+    #
+    # Only edges into a cleanly decoded instruction are dropped. Where the
+    # instruction around the target is itself garbage the sweep may be out of
+    # step with the code, and the edge is left alone.
+    branch_targets = {t for t in branch_targets if t not in mid_insn}
+    branch_edges = [(s, t) for s, t in branch_edges if t not in mid_insn]
 
     # A "ret" is not always the end of a function - a conditional branch that
     # skips over an early return leaves one in the middle. Code after such a
