@@ -297,6 +297,22 @@ static void texram_write(uint32_t *ram, uint32_t offset, uint32_t data)
 void tex0_write(uint32_t offset, uint32_t data) { texram_write(s_textureram0, offset, data); }
 void tex1_write(uint32_t offset, uint32_t data) { texram_write(s_textureram1, offset, data); }
 
+/* The 2B/2C video board's texture RAM is ordinary 32-bit RAM: a write lands
+ * whole, with none of the 16-bit packing above (MAME maps it as .ram() on
+ * those boards; the tex0_w/tex1_w handlers belong to model2_tgp_state).
+ * `index` is in dwords and wraps at the 2MB bank. */
+void texram_write32(int bank, uint32_t index, uint32_t data)
+{
+    uint32_t *ram = bank ? s_textureram1 : s_textureram0;
+    if (ram) ram[index & (0x200000 / 4 - 1)] = data;
+}
+
+uint32_t texram_read32(int bank, uint32_t index)
+{
+    const uint32_t *ram = bank ? s_textureram1 : s_textureram0;
+    return ram ? ram[index & (0x200000 / 4 - 1)] : 0;
+}
+
 /* --- System 24 tilemaps --- */
 
 uint16_t tile_read(uint32_t offset)

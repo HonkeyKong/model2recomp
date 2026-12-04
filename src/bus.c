@@ -33,6 +33,20 @@ static uint32_t s_program_ram_size = 0x20000;
 static model2_variant_t s_variant = MODEL2_ORIGINAL;
 static bool is_crx(void) { return s_variant != MODEL2_ORIGINAL; }
 
+/* 2B/2C texture RAM at 0x11000000 is plain 32-bit RAM. On 2C each bank is
+ * 2MB (bank 1 at 0x11200000); on 2B each is 1MB, mirrored once. Returns
+ * false for any other board, which keeps the 16-bit packed path. */
+static bool crx_texram_index(uint32_t addr, int *bank, uint32_t *index)
+{
+    if (s_variant != MODEL2B_CRX && s_variant != MODEL2C_CRX) return false;
+    uint32_t off = addr - 0x11000000;
+    *bank = off >= 0x200000;
+    off &= 0x1FFFFF;
+    if (s_variant == MODEL2B_CRX) off &= 0xFFFFF;
+    *index = off >> 2;
+    return true;
+}
+
 /*
  * The System 24 block decodes fewer address lines than it spans: everything
  * at 0x01000000-0x010FFFFF repeats at +0x100000, and tile RAM repeats at
@@ -687,7 +701,10 @@ uint32_t bus_read32(uint32_t addr)
         return (uint32_t)lumaram_read((addr - 0x11400000) >> 1);
     }
     if (is_crx() && addr >= 0x11000000 && addr < 0x11400000) {
-        return 0;                       /* TODO: texture RAM read, as below */
+        int bank; uint32_t index;
+        if (crx_texram_index(addr, &bank, &index))
+            return texram_read32(bank, index);
+        return 0;                       /* 2A: not mapped here in MAME */
     }
 
     /* Unmapped */
@@ -1036,6 +1053,11 @@ void bus_write32(uint32_t addr, uint32_t val)
         return;
     }
     if (is_crx() && addr >= 0x11000000 && addr < 0x11400000) {
+        int bank; uint32_t index;
+        if (crx_texram_index(addr, &bank, &index)) {
+            texram_write32(bank, index, val);
+            return;
+        }
         /* Bank 0 at 0x11000000 and bank 1 at 0x11200000, each 1MB mirrored
          * once - the same two memories tex0_write/tex1_write already serve at
          * 0x12000000 on the original board. */

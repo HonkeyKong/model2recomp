@@ -117,6 +117,10 @@ void tex0_write(uint32_t offset, uint32_t data);
 /* Texture RAM 1 (0x12400000-0x125FFFFF, 2MB) */
 void tex1_write(uint32_t offset, uint32_t data);
 
+/* 2B/2C texture RAM: plain 32-bit words, `index` in dwords within a bank. */
+void     texram_write32(int bank, uint32_t index, uint32_t data);
+uint32_t texram_read32(int bank, uint32_t index);
+
 /* --- System 24 tilemaps --- */
 /* Tile RAM (0x01000000-0x0100FFFF) */
 uint16_t tile_read(uint32_t offset);
