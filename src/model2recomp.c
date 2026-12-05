@@ -485,6 +485,32 @@ uint32_t model2recomp_field_sync(void)
         model2recomp_trigger_vblank();
         model2recomp_dispatch_irq();
 
+        /* MODEL2_PEEK=addr[,addr...] prints those work RAM words as floats
+         * every field, to line a variable's course up against a MAME run. */
+        {
+            static int npeek = -1;
+            static uint32_t peek[16];
+            if (npeek < 0) {
+                npeek = 0;
+                const char *e = getenv("MODEL2_PEEK");
+                for (char *p = (char *)e; p && *p && npeek < 16; ) {
+                    peek[npeek++] = (uint32_t)strtoul(p, &p, 0);
+                    if (*p == ',') p++;
+                }
+            }
+            if (npeek > 0) {
+                fprintf(stderr, "[peek] %ld", s_fields_done);
+                for (int i = 0; i < npeek; i++) {
+                    uint32_t w;
+                    float f;
+                    memcpy(&w, bus_get_workram() + (peek[i] & 0xFFFFF), 4);
+                    memcpy(&f, &w, 4);
+                    fprintf(stderr, " %08X(%.1f)", w, (double)f);
+                }
+                fputc('\n', stderr);
+            }
+        }
+
         /* MODEL2_SHOT_EVERY=N writes <MODEL2_SCREENSHOT>.<field>.ppm every N
          * fields, so one run can sample a whole attract cycle.
          * MODEL2_SHOT_FROM=F starts at field F, so N=1 can capture a short
