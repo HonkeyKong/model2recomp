@@ -158,6 +158,27 @@ bool model2recomp_begin_frame(void)
      * Middle button drops a coin.
      */
     bool offscreen = mright;
+
+    /* MODEL2_AIM=x,y points the gun at that screen pixel for a headless run,
+     * whose pointer is otherwise parked in the centre. MODEL2_AIM=sweep moves
+     * it to a new spot every 60 fields - one MODEL2_INPUT trigger cycle - on
+     * a pattern that covers the middle of the screen, so a scripted run can
+     * hit enemies that walk about instead of standing on one pixel. */
+    {
+        static int aim_x = -1, aim_y = -1;
+        static bool aim_read = false, sweep = false;
+        if (!aim_read) {
+            const char *e = getenv("MODEL2_AIM");
+            if (e && !strcmp(e, "sweep")) sweep = true;
+            else if (e) sscanf(e, "%d,%d", &aim_x, &aim_y);
+            aim_read = true;
+        }
+        if (sweep) {
+            long k = s_fields_done / 60;
+            mx = 60 + (int)((k * 97) % 380);
+            my = 110 + (int)((k * 53) % 210);
+        } else if (aim_x >= 0 && aim_y >= 0) { mx = aim_x; my = aim_y; }
+    }
     io_set_lightgun(0, (uint16_t)mx, (uint16_t)my, offscreen);
 
     uint8_t in1 = 0xFF;
