@@ -528,7 +528,16 @@ class I960Lifter:
             elif key == (0x58, 0x0C):  lines.append(f'{dst} = {src2} & ~(1u << ({src1} & 31)); /* clrbit */')
             elif key == (0x58, 0x0D):  lines.append(f'{dst} = ~{src2} | {src1}; /* notor */')
             elif key == (0x58, 0x0E):  lines.append(f'{dst} = ~({src1} & {src2}); /* nand */')
-            elif key == (0x58, 0x0F):  lines.append(f'{dst} = ({src2} & ~(1u << ({src1} & 31))) | (({dst} & 1) << ({src1} & 31)); /* alterbit */')
+            # alterbit copies the condition code's "equal" bit into the bit,
+            # not anything from the destination: it is how the compiler turns
+            # a compare into a 0/1 flag. HOTD's camera loop runs "cmpi g1, 1;
+            # alterbit 0, 0, g0" and goes round again in the same frame while
+            # g0 is set; taking the bit from g0 instead ran one queued camera
+            # command per frame, a frame late, and the scene script - which
+            # waits on the camera - read a stale countdown, skipped a wait and
+            # stalled two commands later with a camera move it never retired.
+            # i960.cpp: if (m_AC & 2) set the bit, else clear it.
+            elif key == (0x58, 0x0F):  lines.append(f'{dst} = i960_test_cc(COND_E) ? ({src2} | (1u << ({src1} & 31))) : ({src2} & ~(1u << ({src1} & 31))); /* alterbit */')
 
             # ---- 0x59: arithmetic + shifts ----
             elif key == (0x59, 0x00):  lines.append(f'{dst} = {src1} + {src2}; /* addo */')
@@ -1012,6 +1021,9 @@ def discover_functions(data, max_size, data_rom=None, hints=None):
     # branch cannot land on one, so a branch that does was decoded out of
     # data. See the filter after the sweep.
     mid_insn = set()
+    # Addresses no instruction falls through into; see handler_tables().
+    flow_starts = set()
+    prev_ends_flow = True
     while offset < max_size:
         text, size, is_call, is_branch, target = disasm_one(data, offset, offset)
         word = struct.unpack_from('<I', data, offset)[0]
@@ -1075,8 +1087,24 @@ def discover_functions(data, max_size, data_rom=None, hints=None):
         # "bx (g0)" where g0 holds the address of the ret immediately after;
         # without this that ret is never lifted, the jump to it misses, and the
         # frame it was meant to pop is lost.
-        if op == 0x0A or op == 0x84:
+        #
+        # A branch to itself is the same: nothing falls out of "b ." either.
+        # HOTD ends one routine with that halt loop and starts the camera's
+        # "turn to the target" dispatcher, 0x27270, two words later. Only a
+        # data table names it, so it was lifted as dead code behind the loop,
+        # the dispatch missed, the camera never reported itself on target,
+        # and the scene script waited for that after the first kill forever.
+        if op == 0x0A or op == 0x84 or (op == 0x08 and target == offset):
             after_ret = True
+
+        # Where nothing can fall into this instruction: the one before it,
+        # padding aside, was an unconditional transfer or was not code. Only
+        # such an address can begin a function that a handler table names.
+        if not is_padding:
+            if prev_ends_flow:
+                flow_starts.add(offset)
+            prev_ends_flow = (op in (0x08, 0x0A, 0x84, 0x3F)
+                              or text.startswith(_UNDECODED))
         offset += size
 
     # A branch into the middle of an instruction comes from data that happened
@@ -1107,9 +1135,59 @@ def discover_functions(data, max_size, data_rom=None, hints=None):
     demoted = post_ret & (branch_targets - calls)
     post_ret -= demoted
 
+    def handler_tables(known):
+        """Entries of tables that are mostly addresses of known functions.
+
+        Games keep per-object handler tables in ROM, and an entry whose
+        function nothing else names is only reachable through the table. HOTD
+        has one at 0xAFF50 holding 25 handlers, two of which (0x7C990 and
+        0x5AF10) nothing calls; the game dispatches into both mid-level and
+        each dispatch missed.
+
+        A run here is consecutive aligned words that are each zero or an
+        aligned address inside the program. It counts as a handler table when
+        at least four of its entries are already known function entries and
+        those are at least three quarters of the non-zero ones; a switch
+        table holds labels inside one function, which are not entries, so it
+        does not qualify. An entry is taken only where it decodes as a real
+        instruction that no branch lands on - a branch target is a label -
+        and that nothing falls into: the instruction before it must be an
+        unconditional transfer, or not code at all. Without that, a run of
+        small integers that happens to look like addresses (0x51C, 0x520, ...)
+        or a table naming a call's return address cuts a function in two.
+        """
+        found = set()
+        a = 0
+        while a + 4 <= max_size:
+            ptrs, b = [], a
+            while b + 4 <= max_size:
+                v = struct.unpack_from('<I', data, b)[0]
+                if v == 0:
+                    pass
+                elif not v & 3 and 0x400 <= v < max_size:
+                    ptrs.append(v)
+                else:
+                    break
+                b += 4
+            hit = sum(1 for v in ptrs if v in known)
+            if hit >= 4 and hit * 4 >= len(ptrs) * 3:
+                for v in ptrs:
+                    if v in known or v in branch_targets or v not in flow_starts:
+                        continue
+                    text = disasm_one(data, v, v)[0]
+                    if not text.startswith(_UNDECODED):
+                        found.add(v)
+            a = b + 4 if b > a else a + 4
+        return found
+
     candidates = (calls | post_ret | jump_targets | func_ptrs |
                   interrupt_handlers(data, max_size, data_rom) |
                   reinit_entries(data, max_size))
+    # Count only evidence of an entry as "known". Switch tables are already
+    # among the candidates as jump targets, and counting their labels would
+    # let a switch table pass for a handler table.
+    table_entries = handler_tables(calls | post_ret | func_ptrs) - candidates
+    candidates |= table_entries
     # A hinted address was observed being jumped to by the running game, which
     # is stronger evidence than anything static analysis can offer. Union it in
     # and, below, put it back if sifting drops it.
@@ -1141,12 +1219,13 @@ def discover_functions(data, max_size, data_rom=None, hints=None):
     if os.environ.get('I960_DISCOVERY_STATS'):
         srcs = [('calls', calls), ('post_ret', post_ret),
                 ('jump_targets', jump_targets), ('func_ptrs', func_ptrs),
-                ('hints', hinted)]
+                ('tables', table_entries), ('hints', hinted)]
         print('Discovery sources:')
         for name, st in srcs:
             run = sum(1 for a in st if (a - 4) in st)
             print('  %-14s %6d  (%d consecutive with a predecessor)'
                   % (name, len(st), run))
+        print('  table entries: ' + ' '.join('%X' % a for a in sorted(table_entries)))
 
     def sift(cands):
         """Drop candidates that point at padding rather than code."""
