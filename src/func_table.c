@@ -374,7 +374,13 @@ static uint32_t guest_resume(jcatch_t *k)
  * The last line before a hang names the function that is spinning. */
 static long s_trace_left = -1;
 
-bool func_table_call(uint32_t i960_addr)
+/* A tail transfer the function that made it has asked the dispatcher to run
+ * once it returns: 0 for none, 1 to pop the frame if the target is missing
+ * (fall-throughs and branches), 2 to leave it (an indirect bx). */
+static uint32_t s_tail_addr;
+static int s_tail_state;
+
+static bool call_one(uint32_t i960_addr)
 {
     if (s_trace_left < 0) {
         const char *e = getenv("MODEL2_TRACE");
@@ -401,12 +407,47 @@ bool func_table_call(uint32_t i960_addr)
         return false;
     }
 
+    /* The guest address at each level of host nesting, so an overflow can say
+     * what filled the stack rather than only what happened to be called last:
+     * the address at the top is usually an innocent leaf, and the culprit is
+     * whatever repeats underneath it - a loop split across functions recurses
+     * once per iteration, a leaked frame once per field. */
+    static uint32_t *s_stack;
+    if (!s_stack)
+        s_stack = calloc((size_t)func_table_max_depth() + 1, sizeof(*s_stack));
+
     if (s_call_depth >= func_table_max_depth()) {
         fprintf(stderr, "[func_table] ERROR: Max call depth (%d) exceeded at 0x%08X\n",
                 func_table_max_depth(), i960_addr);
+        static bool explained;
+        if (!explained && s_stack) {
+            explained = true;
+            /* Count the stack's addresses and name the ten most common. */
+            enum { SLOTS = 4096 };
+            static uint32_t addr[SLOTS], hits[SLOTS];
+            for (int i = 0; i < s_call_depth; i++) {
+                uint32_t h = hash_addr(s_stack[i]) & (SLOTS - 1);
+                while (hits[h] && addr[h] != s_stack[i]) h = (h + 1) & (SLOTS - 1);
+                addr[h] = s_stack[i]; hits[h]++;
+            }
+            fprintf(stderr, "[func_table] the stack is mostly:");
+            for (int n = 0; n < 10; n++) {
+                int best = -1;
+                for (int h = 0; h < SLOTS; h++)
+                    if (hits[h] && (best < 0 || hits[h] > hits[best])) best = h;
+                if (best < 0) break;
+                fprintf(stderr, " %08X x%u", addr[best], hits[best]);
+                hits[best] = 0;
+            }
+            fprintf(stderr, "\n[func_table] innermost:");
+            for (int i = s_call_depth - 1; i >= 0 && i >= s_call_depth - 16; i--)
+                fprintf(stderr, " %08X", s_stack[i]);
+            fprintf(stderr, "\n");
+        }
         return false;
     }
 
+    if (s_stack) s_stack[s_call_depth] = i960_addr;
     s_call_depth++;
     g_dispatches++;
     {
@@ -482,7 +523,9 @@ bool func_table_call(uint32_t i960_addr)
     static int s_child_leaked;
     int child_leaked = s_child_leaked;
     s_child_leaked = 0;
-    if (g_i960.r[1] > sp_in) {
+    /* A function that tail-transfers has not returned yet in guest terms:
+     * its frame is still live, and the target's "ret" is what pops it. */
+    if (g_i960.r[1] > sp_in && !s_tail_state) {
         s_child_leaked = 1;
         static int budget = 40;
         if (!child_leaked && budget > 0 && getenv("MODEL2_LEAK")) {
@@ -501,5 +544,46 @@ bool func_table_call(uint32_t i960_addr)
 
     g_cur_func = prev;
     s_call_depth--;
+    return true;
+}
+
+/*
+ * A fall-through or a branch into another lifted function is a jump, not a
+ * call, but dispatching it from inside the C function that made it nests one
+ * host frame per transfer. Two functions that jump to each other then recurse
+ * once per pass, which is what a loop the lifter split in two becomes - HOTD's
+ * main loop is entered in the middle from its start-up code, so its back edge
+ * crosses a function boundary and the game hit the call-depth cap after ten
+ * thousand frames. The lifted code records the transfer here and returns, and
+ * func_table_call runs it at the same depth.
+ *
+ * The one place that has to keep nesting is the function a guest setjmp is
+ * caught in: a longjmp unwinds the host stack to it, and the rest of that
+ * guest frame must still be running inside it when that happens.
+ */
+bool func_table_call(uint32_t i960_addr);
+
+void func_table_tail(uint32_t i960_addr, bool pop_on_miss)
+{
+    if (s_jcatch && s_jcatch->depth == s_call_depth) {
+        if (!func_table_call(i960_addr) && pop_on_miss)
+            i960_do_ret();
+        return;
+    }
+    s_tail_addr = i960_addr;
+    s_tail_state = pop_on_miss ? 1 : 2;
+}
+
+bool func_table_call(uint32_t i960_addr)
+{
+    if (!call_one(i960_addr))
+        return false;
+    while (s_tail_state) {
+        uint32_t t = s_tail_addr;
+        bool pop = s_tail_state == 1;
+        s_tail_state = 0;
+        if (!call_one(t) && pop)
+            i960_do_ret();
+    }
     return true;
 }

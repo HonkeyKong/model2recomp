@@ -31,6 +31,11 @@ void func_table_register(uint32_t i960_addr, i960_func_t func);
  * Returns true if found and called, false if not registered. */
 bool func_table_call(uint32_t i960_addr);
 
+/* Jump to a function at the end of the one running: the dispatcher runs it
+ * when the caller returns, without nesting. pop_on_miss gives the guest frame
+ * back if nothing is registered there. Must be followed by "return". */
+void func_table_tail(uint32_t i960_addr, bool pop_on_miss);
+
 /* Look up without calling. Returns NULL if not found. */
 i960_func_t func_table_lookup(uint32_t i960_addr);
 

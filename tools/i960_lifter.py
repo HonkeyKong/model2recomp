@@ -202,7 +202,7 @@ class I960Lifter:
                 # dispatch, so an unguarded miss leaks a frame per iteration.
                 # Virtua Cop 2's colour-ramp fill is exactly that shape.
                 lines.append(f'    /* falls through into 0x{max_addr:08X} */')
-                lines.append(f'    if (!func_table_call(0x{max_addr:08X})) i960_do_ret();')
+                lines.append(f'    func_table_tail(0x{max_addr:08X}, true);')
                 lines.append(f'    return;')
 
         self.functions[func_addr] = lines
@@ -272,8 +272,12 @@ class I960Lifter:
                 # Registering the landing sites instead was measured and kills
                 # the attract 3D: splitting a genuine function costs more than
                 # a leak does.
-                return (f'{{ if (!func_table_call(0x{tgt})) i960_do_ret();'
-                        f' return; }}')
+                #
+                # Either way it is a jump, so it goes through func_table_tail:
+                # the dispatcher runs the target once this function returns,
+                # at the same host depth. Nesting it instead turns a loop
+                # whose back edge crosses a split into recursion.
+                return (f'{{ func_table_tail(0x{tgt}, true); return; }}')
             return repl
 
         return [_GOTO_RE.sub(make_repl(ln.rstrip().endswith('/* bal */')), ln)
@@ -820,7 +824,7 @@ class I960Lifter:
                     # that whatever pops the frame gets to run.
                     lines.append(f'/* bx {comment_safe(ea)} - indirect branch */')
                     lines.append(f'if ({ea} == g_bal_link) return;')
-                    lines.append(f'func_table_call({ea});')
+                    lines.append(f'func_table_tail({ea}, false);')
                     lines.append(f'return;')
             elif opcode == 0x85:  # balx
                 # The address is computed before the link register is written,
