@@ -167,6 +167,11 @@ void platform_present_frame(const uint8_t *framebuffer, int width, int height)
 void platform_queue_audio(const int16_t *samples, int num_samples)
 {
     if (s_audio_dev > 0 && samples) {
+        /* A run faster than real time (MODEL2_FAST, or catching up after a
+         * stall) would queue audio without bound and play it ever later.
+         * Past a fifth of a second queued, drop the frame instead. */
+        if (SDL_GetQueuedAudioSize(s_audio_dev) > 44100 / 5 * 2 * sizeof(int16_t))
+            return;
         SDL_QueueAudio(s_audio_dev, samples, num_samples * 2 * sizeof(int16_t));
     }
 }

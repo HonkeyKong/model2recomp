@@ -104,13 +104,49 @@ BSD-3-Clause — ported from MAME
                                    reports once the link times out)
                                 (c) Ariel Ramos; Angelo Salese
 
+    src/scsp.c                  sound/scsp.cpp, sound/scspdsp.cpp
+    include/model2recomp/scsp.h   (YMF292-F SCSP: slots, envelopes, LFOs,
+                                   FM ring buffer, DSP, timers, interrupts,
+                                   MIDI FIFO, DMA)
+                                (c) ElSemi; R. Belmont
+                                    (thanks to kingshriek)
+
+    src/sound.c                 sega/model2.cpp
+                                  (sound board map: 68000 address map,
+                                   sample banking, vector copy at reset,
+                                   SCSP interrupt wiring)
+                                (c) R. Belmont; Olivier Galibert; ElSemi;
+                                    Angelo Salese; Matthew Daniels
+
+
+MIT — Musashi
+-------------
+
+  https://github.com/kstenerud/Musashi (v4.60, commit 313ebf1)
+
+  third_party/musashi/          The 68000 that runs the sound program.
+                                Upstream files, unmodified; m68kops.c and
+                                m68kops.h are the output of its generator,
+                                m68kmake, from m68k_in.c.
+                                Copyright Karl Stenerud. The licence is the
+                                MIT text at the top of each source file.
+
+  third_party/musashi/softfloat/  SoftFloat Release 2b, which Musashi's FPU
+                                code uses (the 68000 has none, but it is
+                                compiled in). Written by John R. Hauser; its
+                                terms, which require this notice that the
+                                files are part of a derivative work, are in
+                                the header of softfloat/softfloat.c and in
+                                softfloat/README.txt.
+
 
 Learned from, no code taken
 ---------------------------
 
-  src/sound.c is a stub and contains no ported code. When it is implemented it
-  will most likely derive from MAME's sound/multipcm.cpp ((c) Miguel Angel
-  Horna) and sound/scsp.cpp, and this file must be updated when it does.
+  The original Model 2's sound board (Model 1 audio: two MultiPCMs and a
+  YM3438) is not emulated. If it is, it will most likely derive from MAME's
+  sound/multipcm.cpp ((c) Miguel Angel Horna), and this file must be updated
+  when it does.
 
   m2-hle2 (https://github.com/biggestsonicfan/m2-hle2), rob's
   (@biggestsonicfan) own high-level Model 2 emulator. It has no licence yet,

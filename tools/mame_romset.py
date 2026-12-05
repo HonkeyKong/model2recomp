@@ -41,6 +41,9 @@ REGION_FILES = {
     "textures":         "textures.bin",
     "copro_tgp_tables": "copro_tables.bin",
     "copro_data":       "copro_data.bin",
+    # The sound board: the 68000's program and the SCSP's sample ROMs.
+    "audiocpu":         "sound_program.bin",
+    "samples":          "sound_samples.bin",
 }
 
 # The driver's state class is what actually says which board a set runs on --

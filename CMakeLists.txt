@@ -13,6 +13,22 @@ endif()
 # Find SDL2
 find_package(SDL2 REQUIRED)
 
+# --- Musashi 68000 core (third_party/musashi, MIT; see NOTICE) ---
+# Upstream files, unmodified. m68kops.c/h are the output of its generator,
+# m68kmake, and are kept in the tree so a cross build needs no host tool.
+add_library(musashi STATIC
+    third_party/musashi/m68kcpu.c
+    third_party/musashi/m68kdasm.c
+    third_party/musashi/m68kops.c
+    third_party/musashi/softfloat/softfloat.c
+)
+target_include_directories(musashi PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/third_party/musashi)
+if(MSVC)
+    target_compile_options(musashi PRIVATE /W0)
+else()
+    target_compile_options(musashi PRIVATE -w)
+endif()
+
 # --- model2recomp static library ---
 add_library(model2recomp STATIC
     src/model2recomp.c
@@ -24,6 +40,7 @@ add_library(model2recomp STATIC
     src/copro.c
     src/tgpx4.c
     src/sound.c
+    src/scsp.c
     src/io.c
     src/timer.c
     src/eeprom.c
@@ -37,6 +54,7 @@ target_include_directories(model2recomp
 
 target_link_libraries(model2recomp
     PUBLIC SDL2::SDL2
+    PRIVATE musashi
 )
 
 # The C library's maths functions live in libm everywhere but Windows.

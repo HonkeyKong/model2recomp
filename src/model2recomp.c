@@ -28,9 +28,12 @@ static model2_variant_t s_variant;
 static long s_fields_done = 0;
 static bool s_initialized = false;
 
-/* Audio buffer for one frame (~735 stereo samples at 44100/60) */
-#define AUDIO_SAMPLES_PER_FRAME 735
-static int16_t s_audio_buffer[AUDIO_SAMPLES_PER_FRAME * 2];
+/* Audio for one frame: 44100 Hz over a 57.5 Hz field is 767 samples, and a
+ * fixed 735 (the 60 Hz figure) left the output 4% short and crackling. The
+ * remainder carries from frame to frame. */
+#define AUDIO_MAX_PER_FRAME 1024
+static int16_t s_audio_buffer[AUDIO_MAX_PER_FRAME * 2];
+static uint64_t s_audio_frac;
 
 /* Frame timing (microseconds per frame at ~57.5 Hz) */
 #define FRAME_US 17391
@@ -57,6 +60,7 @@ bool model2recomp_init(const char *window_title, int scale, model2_variant_t var
     video_init();
     geo_init();
     sound_init();
+    sound_use_scsp(variant != MODEL2_ORIGINAL);
     io_init();
     timer_init();
     eeprom_init();
@@ -133,6 +137,8 @@ bool model2recomp_load_rom(const char *rom_dir)
     load_region(rom_dir, "textures.bin", bus_load_texture_rom, false);
     load_region(rom_dir, "copro_tables.bin", copro_load_tables, false);
     load_region(rom_dir, "copro_data.bin",   copro_load_data,   false);
+    load_region(rom_dir, "sound_program.bin", sound_load_program, false);
+    load_region(rom_dir, "sound_samples.bin", sound_load_samples, false);
 
     printf("[model2recomp] ROM loading complete\n");
     return true;
@@ -252,9 +258,13 @@ void model2recomp_end_frame(void)
     /* Advance timers */
     timer_tick(FRAME_US);
 
-    /* Run sound CPU and generate audio */
+    /* Run the sound board for this field's share of 44.1 kHz. */
     sound_run_frame();
-    sound_generate_samples(s_audio_buffer, AUDIO_SAMPLES_PER_FRAME);
+    s_audio_frac += (uint64_t)44100 * FRAME_US;
+    int audio_samples = (int)(s_audio_frac / 1000000);
+    s_audio_frac %= 1000000;
+    if (audio_samples > AUDIO_MAX_PER_FRAME) audio_samples = AUDIO_MAX_PER_FRAME;
+    sound_generate_samples(s_audio_buffer, audio_samples);
 
     /* Render video: 3D first into its own bitmap, then composite */
     geo_render_polygons();
@@ -267,7 +277,45 @@ void model2recomp_end_frame(void)
     }
 
     /* Queue audio */
-    platform_queue_audio(s_audio_buffer, AUDIO_SAMPLES_PER_FRAME);
+    platform_queue_audio(s_audio_buffer, audio_samples);
+
+    /* MODEL2_WAV=path records the sound board's output, for a headless run
+     * that has no audio device to hear it on. The header's sizes are brought
+     * up to date every frame so the file is valid whenever the run stops. */
+    {
+        static FILE *wav;
+        static bool wav_tried;
+        static uint32_t wav_bytes;
+        if (!wav_tried) {
+            wav_tried = true;
+            const char *e = getenv("MODEL2_WAV");
+            if (e && (wav = fopen(e, "wb"))) {
+                static const uint8_t hdr[44] = {
+                    'R','I','F','F', 0,0,0,0, 'W','A','V','E',
+                    'f','m','t',' ', 16,0,0,0, 1,0, 2,0,
+                    0x44,0xAC,0,0, 0x10,0xB1,0x02,0, 4,0, 16,0,
+                    'd','a','t','a', 0,0,0,0 };
+                fwrite(hdr, 1, sizeof(hdr), wav);
+            }
+        }
+        if (wav && audio_samples > 0) {
+            for (int i = 0; i < audio_samples * 2; i++) {
+                uint16_t v = (uint16_t)s_audio_buffer[i];
+                uint8_t le[2] = { (uint8_t)v, (uint8_t)(v >> 8) };
+                fwrite(le, 1, 2, wav);
+            }
+            wav_bytes += (uint32_t)audio_samples * 4;
+            uint32_t sz[2] = { wav_bytes + 36, wav_bytes };
+            for (int k = 0; k < 2; k++) {
+                uint8_t le[4] = { (uint8_t)sz[k], (uint8_t)(sz[k] >> 8),
+                                  (uint8_t)(sz[k] >> 16), (uint8_t)(sz[k] >> 24) };
+                fseek(wav, k ? 40 : 4, SEEK_SET);
+                fwrite(le, 1, 4, wav);
+            }
+            fseek(wav, 0, SEEK_END);
+            fflush(wav);
+        }
+    }
 
     /* Frame sync */
     platform_frame_sync();

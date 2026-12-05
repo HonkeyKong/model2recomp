@@ -1140,6 +1140,15 @@ void bus_write16(uint32_t addr, uint16_t val)
     if (copro_narrow_write(addr, (uint32_t)val << ((addr & 2) * 8)))
         return;
 
+    /* The UART's two registers are separate byte lanes. Going through the
+     * read-modify-write below, a store to the command register would write
+     * the data register back too - and every data write sends a byte to the
+     * sound board. */
+    if (addr >= 0x01C80000 && addr < 0x01C80004) {
+        uart_write((addr & 2) ? 1 : 0, (uint8_t)val);
+        return;
+    }
+
     /* For other regions, do read-modify-write through 32-bit */
     uint32_t aligned = addr & ~3;
     uint32_t cur = bus_read32(aligned);
@@ -1172,6 +1181,13 @@ void bus_write8(uint32_t addr, uint8_t val)
 
     if (copro_narrow_write(addr, (uint32_t)val << ((addr & 3) * 8)))
         return;
+
+    /* UART: see bus_write16. Lanes 1 and 3 are not connected. */
+    if (addr >= 0x01C80000 && addr < 0x01C80004) {
+        if (!(addr & 1))
+            uart_write((addr & 2) ? 1 : 0, val);
+        return;
+    }
 
     /* For other regions, do read-modify-write through 32-bit */
     uint32_t aligned = addr & ~3;
