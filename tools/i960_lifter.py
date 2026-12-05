@@ -359,7 +359,15 @@ class I960Lifter:
                 lines.append(f'I960_G(14) = g_bal_link = 0x{addr+4:08X}; /* bal 0x{target:08X} */')
                 lines.append(f'goto L_{target:08X}; /* bal */')
             elif opcode == 0x10:  # bno
-                lines.append(f'/* bno 0x{target:08X} - branch if unordered (NaN) */')
+                # Taken when no condition bit is set. That is "unordered" after
+                # a float compare, but chkbit also leaves 000 for a clear bit,
+                # and the compiler pairs chkbit with bno/bo as a bit test. HOTD
+                # picks which of two animation frames to step a character's
+                # root motion from this way; dropping the branch read the wrong
+                # pair and walked the character 10,000 units in a field, and
+                # the camera, which frames that character, swung after it.
+                # i960.cpp: if (!(m_AC & 7)) branch.
+                lines.append(f'if (!i960_test_cc(0x07)) goto L_{target:08X}; /* bno */')
             elif opcode == 0x11:  # bg
                 lines.append(f'if (i960_test_cc(COND_G)) goto L_{target:08X}; /* bg */')
             elif opcode == 0x12:  # be
@@ -373,7 +381,8 @@ class I960Lifter:
             elif opcode == 0x16:  # ble
                 lines.append(f'if (i960_test_cc(COND_LE)) goto L_{target:08X}; /* ble */')
             elif opcode == 0x17:  # bo
-                lines.append(f'/* bo 0x{target:08X} - branch if ordered */')
+                # Any condition bit set; the counterpart of bno above.
+                lines.append(f'if (i960_test_cc(0x07)) goto L_{target:08X}; /* bo */')
             else:
                 lines.append(f'/* TODO: ctrl opcode 0x{opcode:02X} target 0x{target:08X} */')
             return lines, ret_size
