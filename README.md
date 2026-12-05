@@ -84,8 +84,9 @@ sweep has built plays with `tools/play.sh <set>`.
 | `1` / `2` | Player 1 / player 2 start |
 | `F2` | Test switch: opens the operator's test menu during attract |
 | `9` | Service switch: moves the cursor in the test menu (`F2` selects) |
-| `F11` or `Alt`+`Enter` | Fullscreen on and off (`MODEL2_FULLSCREEN=1` starts in it) |
+| `F11` or `Alt`+`Enter` | Fullscreen on and off (`MODEL2_FULLSCREEN=1` starts in it). In fullscreen the pointer is held on the game's screen, so a shot past its edge reloads instead of landing on another monitor (`MODEL2_GRAB=1` also holds it in a window, `0` never) |
 | `-` / `=` | Volume down / up in steps of 25% (`MODEL2_VOLUME=<percent>` sets where it starts; up to 800) |
+| `F9` | Mouse pointer shown or hidden over the game (`MODEL2_CURSOR=0` starts with it hidden) |
 | `F10` | White border around the picture, for Sinden lightguns (`MODEL2_BORDER=<pixels>` starts with one that wide; default 12) |
 | `Esc` | Leaves fullscreen; in a window, quits |
 

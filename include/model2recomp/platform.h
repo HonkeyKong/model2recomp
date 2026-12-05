@@ -29,6 +29,10 @@ bool platform_is_fullscreen(void);
 void platform_set_volume(int percent);
 int platform_get_volume(void);
 
+/* The mouse pointer over the game's window (F9, MODEL2_CURSOR=0 hides it). */
+void platform_toggle_cursor(void);
+bool platform_cursor_visible(void);
+
 /* White border around the picture for Sinden lightguns (F10, MODEL2_BORDER). */
 void platform_toggle_border(void);
 bool platform_border_enabled(void);

@@ -29,6 +29,9 @@ static int s_height = 0;
 static int s_border = 0;
 static int s_border_width = 12;
 
+static int s_grab_mode = -1;   /* MODEL2_GRAB; -1 = fullscreen only */
+static void apply_grab(void);
+
 static void apply_border(void)
 {
     if (s_renderer)
@@ -99,6 +102,16 @@ bool platform_init(const char *title, int width, int height, int scale)
 
     /* MODEL2_FULLSCREEN=1 starts fullscreen; F11 or Alt+Enter toggles it. */
     {
+        const char *g = getenv("MODEL2_GRAB");
+        s_grab_mode = (g && *g) ? (atoi(g) != 0) : -1;
+        apply_grab();
+
+        /* MODEL2_CURSOR=0 starts with the pointer hidden over the game;
+         * F9 shows and hides it. */
+        const char *c = getenv("MODEL2_CURSOR");
+        if (c && *c && !atoi(c))
+            platform_toggle_cursor();
+
         const char *fs = getenv("MODEL2_FULLSCREEN");
         if (fs && atoi(fs))
             platform_toggle_fullscreen();
@@ -183,11 +196,30 @@ void platform_shutdown(void)
  * set at init letterboxes the game's 496x384 into whatever the screen is,
  * at its own aspect ratio, and the monitor never has to resync.
  */
+/*
+ * Keep the pointer on the game's screen. With several monitors a lightgun's
+ * aim - or a mouse - wanders onto the next one, and a shot there misses the
+ * game entirely. A grabbed pointer is held inside the window instead: a shot
+ * past the edge lands on the window's edge, which is the black bars or the
+ * Sinden border, and so reloads. SDL lets go while the window is unfocused,
+ * so Alt+Tab still leaves. MODEL2_GRAB: unset grabs in fullscreen only,
+ * 1 grabs in a window too, 0 never grabs.
+ */
+
+static void apply_grab(void)
+{
+    if (!s_window) return;
+    bool full = platform_is_fullscreen();
+    bool grab = s_grab_mode < 0 ? full : s_grab_mode != 0;
+    SDL_SetWindowGrab(s_window, grab ? SDL_TRUE : SDL_FALSE);
+}
+
 void platform_toggle_fullscreen(void)
 {
     if (!s_window) return;
     bool full = (SDL_GetWindowFlags(s_window) & SDL_WINDOW_FULLSCREEN_DESKTOP) != 0;
     SDL_SetWindowFullscreen(s_window, full ? 0 : SDL_WINDOW_FULLSCREEN_DESKTOP);
+    apply_grab();
 }
 
 bool platform_is_fullscreen(void)
@@ -214,6 +246,19 @@ bool platform_border_enabled(void)
     return s_border != 0;
 }
 
+/* The desktop pointer over the picture. A lightgun player aims down the
+ * barrel and only sees an arrow in the way, so F9 hides it. It is hidden
+ * only over the game's window, and the gun reads the position either way. */
+void platform_toggle_cursor(void)
+{
+    SDL_ShowCursor(SDL_ShowCursor(SDL_QUERY) == SDL_ENABLE ? SDL_DISABLE : SDL_ENABLE);
+}
+
+bool platform_cursor_visible(void)
+{
+    return SDL_ShowCursor(SDL_QUERY) == SDL_ENABLE;
+}
+
 bool platform_poll_events(void)
 {
     SDL_Event event;
@@ -228,6 +273,10 @@ bool platform_poll_events(void)
                     break;
                 if (k == SDLK_F11 || (alt && (k == SDLK_RETURN || k == SDLK_KP_ENTER))) {
                     platform_toggle_fullscreen();
+                    break;
+                }
+                if (k == SDLK_F9) {
+                    platform_toggle_cursor();
                     break;
                 }
                 if (k == SDLK_F10) {
