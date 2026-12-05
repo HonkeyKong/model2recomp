@@ -37,6 +37,10 @@ if [ -f "$DIR/env.txt" ]; then
     done < "$DIR/env.txt"
 fi
 
+# Operator settings and bookkeeping survive between runs, per set.
+# MODEL2_NVRAM= (empty) runs without them, for repeatable test runs.
+export MODEL2_NVRAM="${MODEL2_NVRAM-$DIR/nvram}"
+
 # On a Wayland session, talk to the compositor directly: SDL's X11 path goes
 # through XWayland's GLX, which is broken on some drivers and kills the
 # process with an X error before the first frame.

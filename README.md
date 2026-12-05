@@ -71,7 +71,27 @@ To build and check the library from a clean machine:
    file is missing or SDL2 isn't installed for that triplet.
 
 To lift and run a game of your own, follow
-**[docs/GETTING_STARTED.md](docs/GETTING_STARTED.md)**. You supply your own
+**[docs/GETTING_STARTED.md](docs/GETTING_STARTED.md)**. A game the corpus
+sweep has built plays with `tools/play.sh <set>`.
+
+### Controls
+
+| Input | Does |
+|---|---|
+| Mouse | Player 1's light gun: aim with the pointer, left button fires |
+| Right button, or aiming outside the picture | Fires off-screen, which reloads |
+| Middle button, `5` / `6` | Coin 1 / coin 2 |
+| `1` / `2` | Player 1 / player 2 start |
+| `F2` | Test switch: opens the operator's test menu during attract |
+| `9` | Service switch: moves the cursor in the test menu (`F2` selects) |
+| `F11` or `Alt`+`Enter` | Fullscreen on and off (`MODEL2_FULLSCREEN=1` starts in it) |
+| `-` / `=` | Volume down / up in steps of 25% (`MODEL2_VOLUME=<percent>` sets where it starts; up to 800) |
+| `F10` | White border around the picture, for Sinden lightguns (`MODEL2_BORDER=<pixels>` starts with one that wide; default 12) |
+| `Esc` | Leaves fullscreen; in a window, quits |
+
+Settings made in the test menu (difficulty, lives, coinage, gun calibration)
+live in the I/O board's EEPROM and the backup RAM. `MODEL2_NVRAM=<dir>` keeps
+them between runs, and `tools/play.sh` points it at `corpus/<set>/nvram`. You supply your own
 ROM dump; none is distributed here, and neither is any code generated from one.
 
 ---
@@ -151,7 +171,7 @@ MAME's behaviour where it was ported from it.
 | I/O board | **Partial** | Model 1 board: command handshake, buttons and lightgun all reach the guest through DPRAM. CRX boards: the Sega 315-5649 register file and the 93C46 serial EEPROM hung off it |
 | Interrupt frame | **Done** | The handler runs with the context snapshotted and restored around it, which is what the hardware guarantees. `MODEL2_IRQMODE` keeps the other models for A/B |
 | Platform (SDL2) | **Done** | Window, scaling, presentation, keyboard and mouse |
-| Sound | **Stub** | UART handshake only — no 68000, no MultiPCM, no audio |
+| Sound | **Partial** | 2A/2B/2C board: 68000 (Musashi) + SCSP, with music and effects. Original Model 2 board (MultiPCM + YM3438) still silent |
 | Copro data ROM | **Done** | The coprocessor's external data socket, masked to the region size in dwords. Empty on Virtua Cop; Daytona USA puts 4 MB of collision and height data there |
 | Model 2A / 2B / 2C | **Partial** | The variant picks the memory map: 256 KB of program RAM, the Sega 315-5649 I/O chip with its serial EEPROM, the CRX texture and luma RAM windows, and 2B's relocated serial port. 2B still needs an ADSP-21062 SHARC and 2C an MB86235 for the math coprocessor, so neither can do 3D — but both can and do reach attract mode on tilemaps |
 
@@ -277,15 +297,16 @@ model2recomp/
 │   ├── func_table.h            Address → native function dispatch
 │   ├── video.h                 Geometry engine, rasterizer, tilemaps, palette
 │   ├── copro.h                 MB86233 math coprocessor ports
-│   ├── io.h, sound.h, timer.h, eeprom.h, platform.h
+│   ├── io.h, sound.h, scsp.h, timer.h, eeprom.h, platform.h
 ├── src/                      Implementation
 │   ├── copro.c                 MB86233 core + Model 2 board glue   (956 lines)
 │   ├── geometry.c              Geometry engine + rasterizer       (1374 lines)
 │   ├── bus.c                   Address decode                      (748 lines)
 │   ├── video.c                 Video registers, tilemaps, palette  (511 lines)
 │   ├── model2recomp.c          Lifecycle, field sync, IRQ dispatch (372 lines)
-│   ├── io.c, timer.c, i960.c, func_table.c, eeprom.c, sound.c
+│   ├── io.c, timer.c, i960.c, func_table.c, eeprom.c, sound.c, scsp.c
 │   └── platform_sdl.c
+├── third_party/musashi/      68000 core for the sound board (MIT, unmodified)
 ├── examples/minimal/         Smallest program that calls the API
 ├── examples/corpus/          Generic launcher, one for every set in the sweep
 ├── tools/                    i960 disassembler and lifter, ROM set reader,
@@ -440,11 +461,8 @@ the table records what happened on a machine that had the sets.
 
 The gaps are well defined, and none of them need permission to start:
 
-- **Sound.** `src/sound.c` is a UART handshake and nothing else. A 68000 core
-  plus MultiPCM would make this the first Model 2 recomp with audio.
-- **The I/O board EEPROM.** Buttons work; the 93C46 holding coinage and game
-  settings does not exist. Virtua Cop defaults to free play without it, which
-  is convenient and not correct.
+- **Sound on the original board.** The CRX boards' 68000 + SCSP is emulated;
+  the original Model 2's MultiPCM + YM3438 board (Virtua Cop, Daytona) is not.
 - **Board variants.** 2A-CRX is a memory-map and I/O-chip job on the same
   coprocessor. 2B-CRX (ADSP-21062 SHARC) and 2C-CRX (MB86235) are new DSP
   cores.

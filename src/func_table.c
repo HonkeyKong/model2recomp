@@ -7,6 +7,7 @@
 
 #include <setjmp.h>
 #include "model2recomp/func_table.h"
+#include "model2recomp/model2recomp.h"
 #include "model2recomp/i960.h"
 #include "model2recomp/bus.h"
 #include <stdio.h>
@@ -99,6 +100,9 @@ static void prof_dump(void)
  * it. */
 void func_table_dump_ring(void);
 
+static int s_call_depth = 0;
+static uint32_t *s_stack;   /* guest address at each nesting level; see call_one */
+
 static void ring_on_fault(int sig)
 {
     fprintf(stderr, "\n[func_table] signal %d - last dispatches:\n", sig);
@@ -106,6 +110,27 @@ static void ring_on_fault(int sig)
     fflush(stderr);
     signal(sig, SIG_DFL);
     raise(sig);
+}
+
+/* SIGQUIT (Ctrl+\\, or kill -QUIT) prints where the guest is and carries on.
+ * A game that hangs without crashing - spinning at full CPU in a loop that
+ * never ends a field - otherwise says nothing, and ptrace is not always
+ * allowed. The ring names the loop; the stack names how it got there. */
+void func_table_dump_where(void)
+{
+    func_table_dump_ring();
+    fprintf(stderr, "[func_table] call stack, innermost first (depth %d):", s_call_depth);
+    for (int i = s_call_depth - 1; s_stack && i >= 0 && i >= s_call_depth - 32; i--)
+        fprintf(stderr, " %08X", s_stack[i]);
+    fprintf(stderr, "\n");
+    fflush(stderr);
+}
+
+static void where_on_quit(int sig)
+{
+    (void)sig;
+    fprintf(stderr, "\n[func_table] SIGQUIT - last dispatches:\n");
+    func_table_dump_where();
 }
 
 /* MODEL2_RING dumps the last 32 dispatches at exit: when the game stops
@@ -126,7 +151,6 @@ typedef struct {
 
 static void guest_jmp_config(void);
 static table_entry_t s_table[TABLE_SIZE_MAX];
-static int s_call_depth = 0;
 
 static int func_table_max_depth(void)
 {
@@ -190,6 +214,9 @@ void func_table_init(void)
      * costs nothing and is the only record of what happened. */
     signal(SIGSEGV, ring_on_fault);
     signal(SIGABRT, ring_on_fault);
+#ifdef SIGQUIT
+    signal(SIGQUIT, where_on_quit);
+#endif
     if (getenv("MODEL2_PROFILE")) atexit(prof_dump);
     printf("[func_table] Initialized (%d slots)\n", s_table_size);
 }
@@ -380,6 +407,44 @@ static long s_trace_left = -1;
 static uint32_t s_tail_addr;
 static int s_tail_state;
 
+/* ---- Processor reinitialisation ----
+ *
+ * A reinitialize IAC restarts the i960 at a new IP with nothing of the old
+ * context left. On the board that is instant; here the old context is a C
+ * stack of lifted functions, and returning out of the one that sent the IAC
+ * only lands in its caller, which carries on as if nothing happened. HOTD
+ * leaves its test menu that way - 0x13A70 sends the IAC and returns into the
+ * main loop, which never returns - so the game sat on a black screen instead
+ * of restarting attract. func_table_run_root() marks the bottom of the stack;
+ * the IAC unwinds straight to it, and the caller starts again at the new IP. */
+static jmp_buf s_root_jb;
+static bool    s_root_active;
+
+bool func_table_run_root(uint32_t i960_addr)
+{
+    if (setjmp(s_root_jb)) {
+        s_root_active = false;
+        return true;
+    }
+    s_root_active = true;
+    bool ok = func_table_call(i960_addr);
+    s_root_active = false;
+    return ok;
+}
+
+void func_table_unwind_root(void)
+{
+    if (!s_root_active)
+        return;
+    /* Everything the abandoned C frames were tracking goes with them. */
+    s_call_depth = 0;
+    s_jcatch = NULL;
+    s_tail_state = 0;
+    g_i960.rcache_pos = 0;
+    model2recomp_field_abandon();
+    longjmp(s_root_jb, 1);
+}
+
 static bool call_one(uint32_t i960_addr)
 {
     if (s_trace_left < 0) {
@@ -412,7 +477,6 @@ static bool call_one(uint32_t i960_addr)
      * the address at the top is usually an innocent leaf, and the culprit is
      * whatever repeats underneath it - a loop split across functions recurses
      * once per iteration, a leaked frame once per field. */
-    static uint32_t *s_stack;
     if (!s_stack)
         s_stack = calloc((size_t)func_table_max_depth() + 1, sizeof(*s_stack));
 

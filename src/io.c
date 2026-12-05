@@ -386,6 +386,8 @@ static int      s_ee_in_bits;    /* bits of a write still to clock in */
 static uint16_t s_ee_in;
 static uint8_t  s_ee_in_addr;
 
+uint16_t *eeprom93c46_words(void) { return s_ee; }
+
 void eeprom93c46_reset(void)
 {
     memset(s_ee, 0xFF, sizeof(s_ee));

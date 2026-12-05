@@ -1002,13 +1002,27 @@ def discover_functions(data, max_size, data_rom=None, hints=None):
         The table is unbounded here - the guard that limits it is a compare a
         few instructions earlier - so take entries while they still look like
         code addresses in this program and stop at the first that does not.
+        Code cannot pass for an entry - an opcode's high byte puts any
+        instruction word far above the end of the ROM - so the limit is only a
+        backstop: a switch on a byte, 256 cases. It was 64, which cut HOTD's
+        printf off at '@': its format switch at 0xA4FC0 is indexed by the
+        character itself, so %n, %o, %p, %s, %u and %x were all lost, and the
+        test menu printed no setting values - they are %s.
+
+        A switch whose index only takes its upper values starts with filler:
+        VF2's decompressor indexes 0x4AD78 by the top nibble of a word it has
+        just found negative, so slots 0-7 hold the integers 0-7 and its cases
+        start at slot 8. Small integers before the first entry are skipped.
         """
         found = []
         addr = table_addr
-        for _ in range(64):
+        for _ in range(256):
             if addr + 4 > max_size:
                 break
             entry = struct.unpack_from('<I', data, addr)[0]
+            if not found and entry < 0x400 and (addr - table_addr) < 16 * 4:
+                addr += 4
+                continue
             if entry & 3 or not (0x400 <= entry < max_size):
                 break
             found.append(entry)
@@ -1081,14 +1095,26 @@ def discover_functions(data, max_size, data_rom=None, hints=None):
         # table of thirty entries at 0x1994, none of which anything else in
         # the program names - so without this the game reaches its first state
         # and dispatches into nothing.
+        #
+        # The jump need not follow the load at once: the compiler schedules
+        # other work between them. VF2's decompressor at 0x4C760 loads its case
+        # from the table, then shifts, compares, refills its bit buffer behind
+        # a forward branch, and only then does "bx (g3)" - eight instructions
+        # on. So the load stays pending for sixteen instructions, until a
+        # transfer through its register, or until anything else ends the flow.
         if op == 0x90 and size == 8 and (word & 0x1000) and ((word >> 10) & 0xF) >= 0xC:
             pending_table = ((word >> 19) & 0x1F,
-                             struct.unpack_from('<I', data, offset + 4)[0])
+                             struct.unpack_from('<I', data, offset + 4)[0], 16)
         elif op in (0x84, 0x86) and pending_table                 and ((word >> 14) & 0x1F) == pending_table[0]:
             jump_targets.update(harvest_jump_table(pending_table[1]))
             pending_table = None
-        elif op != 0x90:
-            pending_table = None
+        elif pending_table:
+            # ret, b, or a transfer through some other register ends it; so
+            # does running out of distance.
+            if op in (0x0A, 0x08, 0x84, 0x86) or pending_table[2] <= 1:
+                pending_table = None
+            else:
+                pending_table = pending_table[:2] + (pending_table[2] - 1,)
 
         is_padding = word == 0 or word == 0xFFFFFFFF
         if after_ret and not is_padding:

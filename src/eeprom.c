@@ -16,6 +16,8 @@ void eeprom_init(void)
     printf("[eeprom] SRAM initialized (16KB)\n");
 }
 
+uint8_t *eeprom_sram(void) { return s_sram; }
+
 void eeprom_shutdown(void)
 {
     /* Nothing to clean up */

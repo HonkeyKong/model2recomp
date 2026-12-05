@@ -13,7 +13,9 @@
 #endif
 
 #include <SDL.h>
+#include <math.h>
 #include <stdio.h>
+#include <stdlib.h>
 
 static SDL_Window   *s_window = NULL;
 static SDL_Renderer *s_renderer = NULL;
@@ -23,7 +25,21 @@ static SDL_AudioDeviceID s_audio_dev = 0;
 static int s_width = 0;
 static int s_height = 0;
 
+/* Sinden border: game pixels of white around the picture, 0 when off. */
+static int s_border = 0;
+static int s_border_width = 12;
+
+static void apply_border(void)
+{
+    if (s_renderer)
+        SDL_RenderSetLogicalSize(s_renderer, s_width + 2 * s_border,
+                                 s_height + 2 * s_border);
+}
+
 static uint64_t s_frame_start = 0;
+
+/* Output volume in percent: MODEL2_VOLUME, then - and = in steps of 25. */
+static int s_volume = 100;
 static const double FRAME_TIME_MS = 1000.0 / 57.5; /* Model 2 runs at ~57.5 Hz */
 
 bool platform_init(const char *title, int width, int height, int scale)
@@ -63,6 +79,30 @@ bool platform_init(const char *title, int width, int height, int scale)
     }
 
     SDL_RenderSetLogicalSize(s_renderer, width, height);
+
+    /* MODEL2_BORDER=<pixels> starts with a Sinden border that wide (0 or
+     * unset: none); F10 toggles it, at that width or 12. */
+    {
+        const char *b = getenv("MODEL2_BORDER");
+        int n = b ? atoi(b) : 0;
+        if (n > 0) {
+            s_border_width = n > 64 ? 64 : n;
+            s_border = s_border_width;
+            apply_border();
+        }
+    }
+
+    {
+        const char *v = getenv("MODEL2_VOLUME");
+        if (v) platform_set_volume(atoi(v));
+    }
+
+    /* MODEL2_FULLSCREEN=1 starts fullscreen; F11 or Alt+Enter toggles it. */
+    {
+        const char *fs = getenv("MODEL2_FULLSCREEN");
+        if (fs && atoi(fs))
+            platform_toggle_fullscreen();
+    }
 
     /*
      * The framebuffer holds red, green, blue, 0xFF in that byte order, which
@@ -138,6 +178,42 @@ void platform_shutdown(void)
     SDL_Quit();
 }
 
+/*
+ * Fullscreen is the desktop's own mode, not a mode switch: the logical size
+ * set at init letterboxes the game's 496x384 into whatever the screen is,
+ * at its own aspect ratio, and the monitor never has to resync.
+ */
+void platform_toggle_fullscreen(void)
+{
+    if (!s_window) return;
+    bool full = (SDL_GetWindowFlags(s_window) & SDL_WINDOW_FULLSCREEN_DESKTOP) != 0;
+    SDL_SetWindowFullscreen(s_window, full ? 0 : SDL_WINDOW_FULLSCREEN_DESKTOP);
+}
+
+bool platform_is_fullscreen(void)
+{
+    return s_window &&
+           (SDL_GetWindowFlags(s_window) & SDL_WINDOW_FULLSCREEN_DESKTOP) != 0;
+}
+
+/*
+ * A Sinden lightgun finds the screen by a white border around the picture.
+ * It goes outside the game's 496x384, not over its edges: the logical canvas
+ * grows by the border on every side, the picture keeps all its pixels, and
+ * the whole lot is letterboxed together. Aiming at the border is aiming off
+ * the picture, which reloads, as the bars do.
+ */
+void platform_toggle_border(void)
+{
+    s_border = s_border ? 0 : s_border_width;
+    apply_border();
+}
+
+bool platform_border_enabled(void)
+{
+    return s_border != 0;
+}
+
 bool platform_poll_events(void)
 {
     SDL_Event event;
@@ -145,10 +221,37 @@ bool platform_poll_events(void)
         switch (event.type) {
             case SDL_QUIT:
                 return false;
-            case SDL_KEYDOWN:
-                if (event.key.keysym.sym == SDLK_ESCAPE)
-                    return false;
+            case SDL_KEYDOWN: {
+                SDL_Keycode k = event.key.keysym.sym;
+                bool alt = (event.key.keysym.mod & KMOD_ALT) != 0;
+                if (event.key.repeat)
+                    break;
+                if (k == SDLK_F11 || (alt && (k == SDLK_RETURN || k == SDLK_KP_ENTER))) {
+                    platform_toggle_fullscreen();
+                    break;
+                }
+                if (k == SDLK_F10) {
+                    platform_toggle_border();
+                    break;
+                }
+                if (k == SDLK_MINUS || k == SDLK_KP_MINUS ||
+                    k == SDLK_EQUALS || k == SDLK_KP_PLUS) {
+                    bool up = k == SDLK_EQUALS || k == SDLK_KP_PLUS;
+                    platform_set_volume(s_volume + (up ? 25 : -25));
+                    printf("[platform] volume %d%%\n", s_volume);
+                    fflush(stdout);
+                    break;
+                }
+                /* Esc leaves fullscreen first, so it never quits a game the
+                 * player only meant to put back in a window. */
+                if (k == SDLK_ESCAPE) {
+                    if (platform_is_fullscreen())
+                        platform_toggle_fullscreen();
+                    else
+                        return false;
+                }
                 break;
+            }
         }
     }
     return true;
@@ -159,13 +262,59 @@ void platform_present_frame(const uint8_t *framebuffer, int width, int height)
     if (!s_texture || !s_renderer || !framebuffer) return;
 
     SDL_UpdateTexture(s_texture, NULL, framebuffer, width * 4);
+    SDL_SetRenderDrawColor(s_renderer, 0, 0, 0, 255);
     SDL_RenderClear(s_renderer);
-    SDL_RenderCopy(s_renderer, s_texture, NULL, NULL);
+    if (s_border) {
+        SDL_SetRenderDrawColor(s_renderer, 255, 255, 255, 255);
+        SDL_RenderFillRect(s_renderer, NULL);
+        SDL_Rect inner = { s_border, s_border, width, height };
+        SDL_RenderCopy(s_renderer, s_texture, NULL, &inner);
+    } else {
+        SDL_RenderCopy(s_renderer, s_texture, NULL, NULL);
+    }
     SDL_RenderPresent(s_renderer);
+}
+
+void platform_set_volume(int percent)
+{
+    s_volume = percent < 0 ? 0 : percent > 800 ? 800 : percent;
+}
+
+int platform_get_volume(void)
+{
+    return s_volume;
+}
+
+/*
+ * Some games mix quietly - House of the Dead peaks near -18 dBFS, in MAME as
+ * here, and the cabinet's amplifier made up the rest - so the volume can go
+ * well past 100%. Past three quarters of full scale the gain gives way to a
+ * soft knee instead of clipping: loud peaks round off rather than crackle.
+ */
+static int16_t apply_volume(int16_t in)
+{
+    const float knee = 24576.0f, room = 32767.0f - 24576.0f;
+    float v = (float)in * (float)s_volume / 100.0f;
+    float a = fabsf(v);
+    if (a > knee) {
+        float over = (a - knee) / room;
+        a = knee + room * (over / (1.0f + over));
+        v = v < 0 ? -a : a;
+    }
+    return (int16_t)v;
 }
 
 void platform_queue_audio(const int16_t *samples, int num_samples)
 {
+    if (s_audio_dev > 0 && samples && s_volume != 100) {
+        static int16_t buf[8192];
+        int n = num_samples * 2;
+        if (n > (int)(sizeof(buf) / sizeof(buf[0]))) n = sizeof(buf) / sizeof(buf[0]);
+        for (int i = 0; i < n; i++)
+            buf[i] = apply_volume(samples[i]);
+        samples = buf;
+        num_samples = n / 2;
+    }
     if (s_audio_dev > 0 && samples) {
         /* A run faster than real time (MODEL2_FAST, or catching up after a
          * stall) would queue audio without bound and play it ever later.
@@ -226,12 +375,19 @@ void platform_get_mouse(int *x, int *y, bool *left_button, bool *right_button,
         return;
     }
 
-    /* Scale mouse coordinates to game resolution */
-    int ww, wh;
-    SDL_GetWindowSize(s_window, &ww, &wh);
+    /* Window to game coordinates, through the renderer's letterboxing: the
+     * picture keeps its aspect ratio, so in a window of another shape - and
+     * in fullscreen on any widescreen monitor - it does not fill the window,
+     * and scaling by the window size alone aimed the gun off target. A point
+     * in the bars lands outside 0..width, which the game reads as off-screen;
+     * so does one on the Sinden border, which sits outside the picture. */
+    float lx, ly;
+    SDL_RenderWindowToLogical(s_renderer, mx, my, &lx, &ly);
+    lx -= (float)s_border;
+    ly -= (float)s_border;
 
-    if (x) *x = (mx * s_width) / ww;
-    if (y) *y = (my * s_height) / wh;
+    if (x) *x = (int)lx;
+    if (y) *y = (int)ly;
     if (left_button)   *left_button   = (buttons & SDL_BUTTON_LMASK) != 0;
     if (right_button)  *right_button  = (buttons & SDL_BUTTON_RMASK) != 0;
     if (middle_button) *middle_button = (buttons & SDL_BUTTON_MMASK) != 0;

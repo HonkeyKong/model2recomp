@@ -23,6 +23,9 @@ void eeprom_shutdown(void);
 bool eeprom_load(const char *path);
 bool eeprom_save(const char *path);
 
+/* The 16KB of backup RAM itself. */
+uint8_t *eeprom_sram(void);
+
 /* Backup SRAM read/write (0x01D00000-0x01D03FFF) */
 uint32_t backup_sram_read(uint32_t offset);
 void backup_sram_write(uint32_t offset, uint32_t data);

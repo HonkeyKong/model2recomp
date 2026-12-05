@@ -16,6 +16,11 @@
 #include "model2recomp/timer.h"
 #include "model2recomp/eeprom.h"
 #include "model2recomp/platform.h"
+#ifdef _WIN32
+#include <direct.h>
+#else
+#include <sys/stat.h>
+#endif
 #include <SDL.h>   /* SDL_SCANCODE_* used by the input polling below */
 #include <stdio.h>
 #include <stdlib.h>
@@ -121,6 +126,90 @@ static bool load_region(const char *rom_dir, const char *name,
     return true;
 }
 
+/*
+ * MODEL2_NVRAM=<dir> keeps what a cabinet keeps with the power off: the
+ * 93C46 serial EEPROM, where the games hold the operator's settings from the
+ * test menu (difficulty, lives, coinage, gun calibration), and the 16KB of
+ * battery-backed RAM, where they keep bookkeeping and high scores. Both are
+ * read from <dir>/eeprom.bin and <dir>/sram.bin before the game boots and
+ * written back on exit - and every ten seconds when they have changed, so a
+ * crash does not lose a settings change.
+ */
+static char s_nvram_dir[1024];
+static uint16_t s_nv_ee_saved[64];
+static uint8_t s_nv_sram_saved[0x4000];
+
+static void nvram_path(char *out, size_t n, const char *file)
+{
+    snprintf(out, n, "%s/%s", s_nvram_dir, file);
+}
+
+static void nvram_load(void)
+{
+    const char *dir = getenv("MODEL2_NVRAM");
+    if (!dir || !*dir) return;
+    snprintf(s_nvram_dir, sizeof(s_nvram_dir), "%s", dir);
+
+    char path[1100];
+    FILE *f;
+    nvram_path(path, sizeof(path), "eeprom.bin");
+    if ((f = fopen(path, "rb"))) {
+        uint8_t b[128];
+        if (fread(b, 1, sizeof(b), f) == sizeof(b)) {
+            uint16_t *w = eeprom93c46_words();
+            for (int i = 0; i < 64; i++)
+                w[i] = (uint16_t)(b[i * 2] | (b[i * 2 + 1] << 8));
+            printf("[nvram] Loaded settings from %s\n", path);
+        }
+        fclose(f);
+    }
+    nvram_path(path, sizeof(path), "sram.bin");
+    if ((f = fopen(path, "rb"))) {
+        if (fread(eeprom_sram(), 1, 0x4000, f) == 0x4000)
+            printf("[nvram] Loaded backup RAM from %s\n", path);
+        fclose(f);
+    }
+    memcpy(s_nv_ee_saved, eeprom93c46_words(), sizeof(s_nv_ee_saved));
+    memcpy(s_nv_sram_saved, eeprom_sram(), sizeof(s_nv_sram_saved));
+}
+
+static void nvram_save(bool only_if_changed)
+{
+    if (!s_nvram_dir[0]) return;
+    const uint16_t *w = eeprom93c46_words();
+    const uint8_t *sram = eeprom_sram();
+    bool ee_changed = memcmp(w, s_nv_ee_saved, sizeof(s_nv_ee_saved)) != 0;
+    bool sram_changed = memcmp(sram, s_nv_sram_saved, sizeof(s_nv_sram_saved)) != 0;
+    if (only_if_changed && !ee_changed && !sram_changed) return;
+
+    char path[1100];
+    FILE *f;
+    /* The directory is the caller's; make it if it is not there yet. */
+#ifdef _WIN32
+    _mkdir(s_nvram_dir);
+#else
+    mkdir(s_nvram_dir, 0777);
+#endif
+    if (!only_if_changed || ee_changed) {
+        nvram_path(path, sizeof(path), "eeprom.bin");
+        if ((f = fopen(path, "wb"))) {
+            uint8_t b[128];
+            for (int i = 0; i < 64; i++) { b[i * 2] = (uint8_t)w[i]; b[i * 2 + 1] = (uint8_t)(w[i] >> 8); }
+            fwrite(b, 1, sizeof(b), f);
+            fclose(f);
+            memcpy(s_nv_ee_saved, w, sizeof(s_nv_ee_saved));
+        }
+    }
+    if (!only_if_changed || sram_changed) {
+        nvram_path(path, sizeof(path), "sram.bin");
+        if ((f = fopen(path, "wb"))) {
+            fwrite(sram, 1, 0x4000, f);
+            fclose(f);
+            memcpy(s_nv_sram_saved, sram, sizeof(s_nv_sram_saved));
+        }
+    }
+}
+
 bool model2recomp_load_rom(const char *rom_dir)
 {
     printf("[model2recomp] Loading ROMs from: %s\n", rom_dir);
@@ -139,6 +228,8 @@ bool model2recomp_load_rom(const char *rom_dir)
     load_region(rom_dir, "copro_data.bin",   copro_load_data,   false);
     load_region(rom_dir, "sound_program.bin", sound_load_program, false);
     load_region(rom_dir, "sound_samples.bin", sound_load_samples, false);
+
+    nvram_load();
 
     printf("[model2recomp] ROM loading complete\n");
     return true;
@@ -164,6 +255,15 @@ bool model2recomp_begin_frame(void)
      * Middle button drops a coin.
      */
     bool offscreen = mright;
+
+    /* Pointing outside the picture - into the bars around it, in fullscreen
+     * or in a window of another shape - is pointing the gun off the screen,
+     * which is how these games reload. */
+    if (mx < 0 || my < 0 || mx >= FB_WIDTH || my >= FB_HEIGHT) {
+        offscreen = true;
+        mx = mx < 0 ? 0 : mx >= FB_WIDTH ? FB_WIDTH - 1 : mx;
+        my = my < 0 ? 0 : my >= FB_HEIGHT ? FB_HEIGHT - 1 : my;
+    }
 
     /* MODEL2_AIM=x,y points the gun at that screen pixel for a headless run,
      * whose pointer is otherwise parked in the centre. MODEL2_AIM=sweep moves
@@ -200,8 +300,11 @@ bool model2recomp_begin_frame(void)
      *   MODEL2_INPUT=coin1,start1   insert coins and press start, repeatedly
      *   MODEL2_INPUT=fire           pull the trigger at the crosshair
      *   MODEL2_INPUT=reload         fire off-screen
+     *
+     * name@N presses a button once instead, for 6 fields from field N, so a
+     * run can walk a menu: MODEL2_INPUT=test@600,service@700,test@760
      */
-    static char script[128];
+    static char script[1024];
     static bool script_read = false;
     if (!script_read) {
         const char *e = getenv("MODEL2_INPUT");
@@ -217,6 +320,21 @@ bool model2recomp_begin_frame(void)
         for (const char *p = script; *p; slot++) {
             const char *comma = strchr(p, ',');
             size_t len = comma ? (size_t)(comma - p) : strlen(p);
+            const char *at = memchr(p, '@', len);
+
+            if (at) {
+                long from = strtol(at + 1, NULL, 10);
+                size_t n = (size_t)(at - p);
+                if (s_fields_done >= from && s_fields_done < from + 6) {
+                    if (n == 4 && !strncmp(p, "test", 4))    in0 &= ~IN0_TEST;
+                    if (n == 7 && !strncmp(p, "service", 7)) in0 &= ~IN0_SERVICE;
+                    if (n == 6 && !strncmp(p, "start1", 6))  in0 &= ~IN0_START1;
+                    if (n == 5 && !strncmp(p, "coin1", 5))   in0 &= ~IN0_COIN1;
+                    if (n == 4 && !strncmp(p, "fire", 4))    in1 &= ~IN1_P1_TRIGGER;
+                }
+                p = comma ? comma + 1 : p + len;
+                continue;
+            }
 
             /* The test switch is a switch, not a button - hold it. */
             if (!strncmp(p, "test", len) && len == 4) in0 &= ~IN0_TEST;
@@ -458,14 +576,22 @@ uint32_t model2recomp_field_status_read(void)
     return model2recomp_field_sync();
 }
 
+/* Dispatching the field's interrupts runs guest code, and guest code can
+ * ask for the field again - a busy-wait inside a handler does. Ending the
+ * frame a second time from inside the first presents a half-built one and
+ * loses the list the game was still writing. */
+static bool s_in_field = false;
+
+/* The guest was unwound out of whatever it was doing (a reinitialize IAC),
+ * possibly from inside a field's interrupt handlers. */
+void model2recomp_field_abandon(void)
+{
+    s_in_field = false;
+}
+
 uint32_t model2recomp_field_sync(void)
 {
     static uint32_t s_next_field_ms = 0;
-    /* Dispatching the field's interrupts runs guest code, and guest code can
-     * ask for the field again - a busy-wait inside a handler does. Ending the
-     * frame a second time from inside the first presents a half-built one and
-     * loses the list the game was still writing. */
-    static bool s_in_field = false;
 
     uint32_t now = SDL_GetTicks();
     if (!s_in_field && (platform_fast_mode() || (int32_t)(now - s_next_field_ms) >= 0)) {
@@ -736,6 +862,9 @@ uint32_t model2recomp_field_sync(void)
             exit(0);
         }
 
+        if (s_fields_done % 575 == 0)
+            nvram_save(true);
+
         videoctl_field_advance();
         /* After the field's interrupt handlers, which may read it too. */
         s_status_reads = 0;
@@ -757,6 +886,8 @@ void model2recomp_shutdown(void)
     if (!s_initialized) return;
 
     printf("[model2recomp] Shutting down...\n");
+
+    nvram_save(false);
 
     eeprom_shutdown();
     io_shutdown();

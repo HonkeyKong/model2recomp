@@ -13,9 +13,19 @@
 
 #ifdef __cplusplus
 extern "C" {
-void func_table_dump_ring(void);
-
 #endif
+
+/* The last 32 dispatches, and those plus the guest call stack, to stderr. */
+void func_table_dump_ring(void);
+void func_table_dump_where(void);
+
+/* Run the guest from i960_addr at the bottom of the host stack. Returns true
+ * early if the guest sent a reinitialize IAC: the stack has been unwound, and
+ * bus_iac_take_reinit() gives the IP and PRCB to start again from. Otherwise
+ * returns whether i960_addr was found. */
+bool func_table_run_root(uint32_t i960_addr);
+/* Unwind to func_table_run_root(); no-op outside it. */
+void func_table_unwind_root(void);
 
 /* All recompiled functions take no args and return nothing.
  * They operate on the global g_i960 context and call bus_read/write. */

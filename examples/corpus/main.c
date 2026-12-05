@@ -83,14 +83,16 @@ int main(int argc, char *argv[])
     uint32_t prcb = bus_read32(0x00000004);
     uint32_t ip   = bus_read32(0x0000000C);
 
-    for (int hop = 0; ip != 0 && hop < 8; hop++) {
+    /* No limit on the hops: a game restarts itself this way at run time too -
+     * HOTD leaving its test menu - as often as the operator likes. */
+    for (int hop = 0; ip != 0; hop++) {
         I960_FP = bus_read32(prcb + 0x18);
         I960_SP = I960_FP + 0x40;
         g_i960.IP = ip;
 
         printf("[corpus] boot %d: IP 0x%08X PRCB 0x%08X FP 0x%08X\n",
                hop, ip, prcb, I960_FP);
-        if (!func_table_call(ip)) {
+        if (!func_table_run_root(ip)) {
             fprintf(stderr, "[corpus] entry 0x%08X not registered\n", ip);
             break;
         }

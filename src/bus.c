@@ -6,6 +6,7 @@
  */
 
 #include "model2recomp/bus.h"
+#include "model2recomp/func_table.h"
 #include "model2recomp/model2recomp.h"
 #include "model2recomp/video.h"
 #include "model2recomp/i960.h"
@@ -839,6 +840,8 @@ void bus_write32(uint32_t addr, uint32_t val)
         if (word == 3 && (s_iac[0] >> 24) == IAC_REINIT) {
             s_iac_reinit_prcb = s_iac[2];
             s_iac_reinit_ip   = s_iac[3];
+            printf("[iac] reinitialize: IP 0x%08X PRCB 0x%08X\n", s_iac[3], s_iac[2]);
+            func_table_unwind_root();
         }
         return;
     }

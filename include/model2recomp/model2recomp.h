@@ -99,6 +99,7 @@ uint32_t model2recomp_field_sync(void);
 /* A read of the field status register (0x0098000C): reports the field, and
  * ends it if the game has already read it this field - it is waiting. */
 uint32_t model2recomp_field_status_read(void);
+void model2recomp_field_abandon(void);
 
 /*
  * Stop after this many fields (0 = run until the window is closed). Used by
