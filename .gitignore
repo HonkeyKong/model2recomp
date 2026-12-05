@@ -29,3 +29,6 @@ __pycache__/
 # Anchored: examples/corpus/ is the sweep's launcher and is committed.
 /corpus/
 /build_corpus/
+
+# ROM folder
+roms/
