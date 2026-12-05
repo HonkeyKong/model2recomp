@@ -6,6 +6,7 @@
  */
 
 #include "model2recomp/platform.h"
+#include "model2recomp/gun_evdev.h"
 
 #ifdef _MSC_VER
 #pragma comment(lib, "SDL2.lib")
@@ -173,6 +174,8 @@ bool platform_init(const char *title, int width, int height, int scale)
         SDL_PauseAudioDevice(s_audio_dev, 0);
     }
 
+    gun_evdev_init();
+
     s_frame_start = SDL_GetPerformanceCounter();
 
     printf("[platform] SDL2 initialized: %dx%d @ %dx\n", width, height, scale);
@@ -185,6 +188,7 @@ void platform_shutdown(void)
         SDL_CloseAudioDevice(s_audio_dev);
         s_audio_dev = 0;
     }
+    gun_evdev_shutdown();
     if (s_texture)  { SDL_DestroyTexture(s_texture);   s_texture = NULL; }
     if (s_renderer) { SDL_DestroyRenderer(s_renderer); s_renderer = NULL; }
     if (s_window)   { SDL_DestroyWindow(s_window);     s_window = NULL; }
@@ -432,6 +436,25 @@ void platform_get_mouse(int *x, int *y, bool *left_button, bool *right_button,
      * so does one on the Sinden border, which sits outside the picture. */
     float lx, ly;
     SDL_RenderWindowToLogical(s_renderer, mx, my, &lx, &ly);
+
+    /* An absolute lightgun read directly (gun_evdev.c) says where it points
+     * on what it sees as the screen. With the Sinden border on, that is the
+     * bordered picture: the gun finds the screen by the border. Without it,
+     * it is the window, which in fullscreen is the monitor. */
+    {
+        float u, v;
+        if (gun_evdev_read(&u, &v)) {
+            if (s_border) {
+                lx = u * (float)(s_width + 2 * s_border);
+                ly = v * (float)(s_height + 2 * s_border);
+            } else {
+                int ww, wh;
+                SDL_GetWindowSize(s_window, &ww, &wh);
+                SDL_RenderWindowToLogical(s_renderer, (int)(u * ww), (int)(v * wh),
+                                          &lx, &ly);
+            }
+        }
+    }
     lx -= (float)s_border;
     ly -= (float)s_border;
 

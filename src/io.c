@@ -61,6 +61,7 @@ static uint8_t  s_gun_offscreen = 0xFC;
  * index, then reads one byte. Off unless MODEL2_GUN_SERIAL is set, so a game
  * without guns keeps reading an idle line. */
 static bool    s_gun_serial;
+static bool    s_gun_border;   /* MODEL2_GUN_BORDER: MAME's 5% edge rule */
 static uint8_t s_gun_mux;
 
 /* Lamp output */
@@ -93,6 +94,7 @@ void io_init(void)
                 "xmin,xmax,ymin,ymax under 1024\n", e);
     }
     s_gun_serial = getenv("MODEL2_GUN_SERIAL") != NULL;
+    s_gun_border = getenv("MODEL2_GUN_BORDER") && atoi(getenv("MODEL2_GUN_BORDER"));
     s_gun_mux = 0;
 
     printf("[io] I/O board initialized\n");
@@ -223,7 +225,12 @@ void io_update_dpram(uint16_t screen_w, uint16_t screen_h)
         s_dpram[base + 2] = (uint8_t)gx;
         s_dpram[base + 3] = (uint8_t)(gx >> 8);
 
-        if (s_lightgun[p].offscreen || gun_in_border(gx, gy))
+        /* MAME also flags the outer 5% of the range as off-screen, since its
+         * crosshair cannot leave the screen. Here the host knows when the
+         * gun is off the picture, so only that counts: the 5% rule made
+         * shots near the edges reload instead of firing. MODEL2_GUN_BORDER=1
+         * puts it back. */
+        if (s_lightgun[p].offscreen || (s_gun_border && gun_in_border(gx, gy)))
             offscreen |= (uint8_t)(1 << p);
     }
 
