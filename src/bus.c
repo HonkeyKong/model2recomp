@@ -523,7 +523,7 @@ uint32_t bus_read32(uint32_t addr)
             case 0: return copro_ctl_read();        /* 0x00980000 */
             case 1: return fifo_control_read();     /* 0x00980004 */
             /* Field status: the frame boundary for the recompiled game. */
-            case 3: return model2recomp_field_sync(); /* 0x0098000C */
+            case 3: return model2recomp_field_status_read(); /* 0x0098000C */
             case 5: return copro_status_read();     /* 0x00980014 */
             case 12: case 13: case 14: case 15:     /* 0x00980030-0x0098003F */
                 return tgpid_read(reg - 12);

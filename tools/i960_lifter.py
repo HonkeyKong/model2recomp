@@ -290,7 +290,8 @@ class I960Lifter:
     _MEM_STORE_OPS = frozenset({0x82, 0x8A, 0x92, 0x9A, 0xA2, 0xB2, 0xC2, 0xCA})
 
     def _is_spin_branch(self, word, addr):
-        """True for a tight backward branch over a body that only reads.
+        """For a tight backward branch over a body that only reads, the number
+        of instructions one pass runs, branch included; otherwise 0.
 
         Nothing outside a lifted function runs while it loops, so a guest that
         waits on a flag some interrupt handler sets waits forever. Daytona's
@@ -307,30 +308,37 @@ class I960Lifter:
         ponytail: a distance threshold, not a real loop analysis. A busy-wait
         spread over more than 0x40 bytes would be missed; none is, in either
         game.
+
+        The count is what lets the runtime turn passes into time. Some of
+        these loops are not waits at all but delays - HOTD's start-up counts
+        400,000 passes down twice - and at a fixed number of passes per field
+        they took 390 fields each, where the board takes five.
         """
         opcode = (word >> 24) & 0xFF
         if opcode in (0x09, 0x0B):          # call and bal are not loops
-            return False
+            return 0
         if 0x08 <= opcode <= 0x1F:
             disp = sign_extend(word & 0x00FFFFFC, 24)
         elif 0x20 <= opcode <= 0x3F:
             disp = sign_extend(word & 0x1FFC, 13)
         else:
-            return False
+            return 0
         if not (-self.SPIN_WINDOW <= disp < 0):
-            return False
+            return 0
 
         scan = addr + disp
+        insns = 1                           # the branch itself
         while scan < addr:
             w = self.read32(scan)
             op = (w >> 24) & 0xFF
             if op in (0x09, 0x0B, 0x0A) or op in self._MEM_STORE_OPS:
-                return False
+                return 0
             if op in (0x84, 0x85, 0x86):    # bx, balx, callx
-                return False
+                return 0
+            insns += 1
             scan += 8 if (0x80 <= op <= 0xCF and (w & 0x1000)
                           and ((w >> 10) & 0xF) in (0x5, 0xC, 0xD, 0xE, 0xF)) else 4
-        return True
+        return insns
 
     def _lift_instruction(self, word, addr):
         """Lift a single instruction to C code. Returns (list of C lines, inst_size)."""
@@ -338,8 +346,9 @@ class I960Lifter:
         lines = []
         ret_size = 4  # default, updated for 8-byte MEM instructions
 
-        if self._is_spin_branch(word, addr):
-            lines.append('i960_spin_poll();')
+        spin = self._is_spin_branch(word, addr)
+        if spin:
+            lines.append(f'i960_spin_poll({spin});')
 
         # ---- CTRL format ----
         if 0x08 <= opcode <= 0x1F:

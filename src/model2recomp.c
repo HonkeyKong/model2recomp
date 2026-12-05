@@ -433,6 +433,31 @@ void model2recomp_set_frame_limit(long fields)
     s_frame_limit = fields;
 }
 
+/*
+ * Reads of the field status register since the field began. Games wait for
+ * the next field by sampling its frame bit and then spinning until it flips:
+ *
+ *     old = [0x0098000C] & 4;  do new = [0x0098000C] & 4; while (new == old);
+ *
+ * (HOTD's wait at 0x18A0 is exactly this.) If every read ends a field, the
+ * sample costs one and the spin another, and the game gets a frame every
+ * other field - HOTD ran its main loop at half MAME's rate, in fast mode and
+ * in live play alike. So the first read of a field only reports it; a
+ * second read is the game waiting, and that is what moves time on. A game in
+ * 30 Hz mode, whose bit flips every other field, still waits two.
+ */
+static int s_status_reads;
+
+uint32_t model2recomp_field_status_read(void)
+{
+    /* MODEL2_STATUS_EVERYREAD=1: every read ends a field, as before, for A/B. */
+    static int every = -1;
+    if (every < 0) every = getenv("MODEL2_STATUS_EVERYREAD") != NULL;
+    if (!every && s_status_reads++ == 0)
+        return videoctl_read();
+    return model2recomp_field_sync();
+}
+
 uint32_t model2recomp_field_sync(void)
 {
     static uint32_t s_next_field_ms = 0;
@@ -712,6 +737,8 @@ uint32_t model2recomp_field_sync(void)
         }
 
         videoctl_field_advance();
+        /* After the field's interrupt handlers, which may read it too. */
+        s_status_reads = 0;
         s_in_field = false;
     }
 

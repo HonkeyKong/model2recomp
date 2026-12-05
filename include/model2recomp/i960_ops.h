@@ -46,16 +46,32 @@ static inline uint32_t op_modi(uint32_t src1, uint32_t src2)
  * delivered. Daytona's initialisation waits for the VBlank handler to count
  * three fields into work RAM and would hang there forever.
  *
- * The lifter emits this on tight backward branches. model2recomp_field_sync()
- * is wall-clock rate-limited already, so the only real cost is the counter -
- * which is per translation unit and deliberately unsynchronised; it decides
- * how often to ask, not what the answer is.
+ * The lifter emits this on tight backward branches, with the number of
+ * instructions one pass runs, and a field ends once the loop has run about a
+ * field's worth of them. That rate is from MAME: HOTD's start-up delay of
+ * 400,000 passes of a two-instruction loop (0x0A20) takes five to six frames,
+ * about 160,000 instructions a field - the i960KB at 25 MHz near 9 MIPS. A
+ * fixed 1,024 passes a field made that delay 390 fields, and HOTD's boot
+ * fourteen seconds longer than the board's.
+ *
+ * A loop waiting on something an interrupt sets still waits one field; it
+ * just spins longer on the host to get there, well under a millisecond.
+ * model2recomp_field_sync() is wall-clock rate-limited already, so the only
+ * real cost is the counter - which is per translation unit and deliberately
+ * unsynchronised; it decides how often to ask, not what the answer is.
  */
-static inline void i960_spin_poll(void)
+#ifndef I960_INSNS_PER_FIELD
+#define I960_INSNS_PER_FIELD 160000u
+#endif
+
+static inline void i960_spin_poll(unsigned insns)
 {
-    static unsigned s_spins;
-    if ((++s_spins & 0x3FF) == 0)
+    static unsigned s_insns;
+    s_insns += insns;
+    if (s_insns >= I960_INSNS_PER_FIELD) {
+        s_insns = 0;
         (void)model2recomp_field_sync();
+    }
 }
 
 /* ---- Arithmetic ---- */
