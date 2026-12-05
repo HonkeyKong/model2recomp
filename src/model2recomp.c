@@ -301,7 +301,8 @@ bool model2recomp_begin_frame(void)
      *   MODEL2_INPUT=fire           pull the trigger at the crosshair
      *   MODEL2_INPUT=reload         fire off-screen
      *
-     * name@N presses a button once instead, for 6 fields from field N, so a
+     * name@N presses a button once instead, for 6 fields from field N (or
+     * name@N:H for H fields), so a
      * run can walk a menu: MODEL2_INPUT=test@600,service@700,test@760
      */
     static char script[1024];
@@ -323,9 +324,11 @@ bool model2recomp_begin_frame(void)
             const char *at = memchr(p, '@', len);
 
             if (at) {
-                long from = strtol(at + 1, NULL, 10);
+                char *end;
+                long from = strtol(at + 1, &end, 10);
+                long hold = (*end == ':') ? strtol(end + 1, NULL, 10) : 6;
                 size_t n = (size_t)(at - p);
-                if (s_fields_done >= from && s_fields_done < from + 6) {
+                if (s_fields_done >= from && s_fields_done < from + hold) {
                     if (n == 4 && !strncmp(p, "test", 4))    in0 &= ~IN0_TEST;
                     if (n == 7 && !strncmp(p, "service", 7)) in0 &= ~IN0_SERVICE;
                     if (n == 6 && !strncmp(p, "start1", 6))  in0 &= ~IN0_START1;

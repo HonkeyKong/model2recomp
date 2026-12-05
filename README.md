@@ -90,6 +90,26 @@ sweep has built plays with `tools/play.sh <set>`.
 | `F10` | White border around the picture, for Sinden lightguns (`MODEL2_BORDER=<pixels>` starts with one that wide; default 12) |
 | `Esc` | Leaves fullscreen; in a window, quits |
 
+**Lightguns.** A Sinden, GUN4IR or Aimtrak in mouse mode reports where it
+points on the screen, not how far it moved. On Linux the game reads that
+position straight from the device (`/dev/input/event*`), because the desktop
+can't be trusted with it: GNOME on Wayland spreads an absolute pointer across
+every monitor, so on a three-monitor desktop the aim moved two or three times
+as far as the gun did. The first absolute pointer with a left button is used,
+and the terminal says which (`[gun] Reading /dev/input/eventN ...`). Reading it
+needs your account in the `input` group, or a udev rule for the gun.
+`MODEL2_GUN_DEVICE=/dev/input/eventN` picks the device, and `0` goes back to
+the desktop pointer. The buttons always come through the desktop pointer.
+With the Sinden border on, the gun's position maps to the bordered picture;
+without it, to the window.
+
+Each gun game expects its own range of gun values. `MODEL2_GUN_RANGE=xmin,xmax,ymin,ymax`
+sets it in `corpus/<set>/env.txt`; the game's own GUN MARK CHECK screen in the
+test menu shows whether the mark lands where you point. Only shots off the
+picture count as off-screen (`MODEL2_GUN_BORDER=1` brings back MAME's rule
+that the outer 5% counts too). CRX boards read the guns over a serial line,
+which `MODEL2_GUN_SERIAL=1` turns on.
+
 Settings made in the test menu (difficulty, lives, coinage, gun calibration)
 live in the I/O board's EEPROM and the backup RAM. `MODEL2_NVRAM=<dir>` keeps
 them between runs, and `tools/play.sh` points it at `corpus/<set>/nvram`. You supply your own
