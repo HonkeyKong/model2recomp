@@ -92,7 +92,8 @@ sweep has built plays with `tools/play.sh <set>`.
 
 **OpenGL renderer.** The 3D is drawn on the GPU at a multiple of the
 board's 496x384: by default the smallest multiple that covers the picture on
-screen (3x on a 1080p display), or `MODEL2_SCALE=1`..`8`. It runs the
+screen (3x on a 1080p display), stepping down if the GPU cannot keep up,
+or `MODEL2_SCALE=1`..`8` to fix it. It runs the
 software rasterizer's own per-pixel rules in a shader - at 1x the two agree
 on all but a few edge pixels - and the tilemaps stay at native resolution,
 so the HUD keeps its pixel art. It is also about twice as fast, whatever the
@@ -282,8 +283,9 @@ cmake --build build-rpi5 -j
 
 The toolchain file explains why it is clang rather than a distribution's
 `aarch64-linux-gnu-gcc`. On the Pi the OpenGL renderer runs on V3D's OpenGL
-3.1; at 2x it keeps up with the board, at 3x it does not, so set
-`MODEL2_SCALE=2` there.
+3.1; at 2x it keeps up with the board, at 3x it does not, so on a 1080p
+screen the automatic scale starts at 3x and steps down to 2x within a few
+seconds.
 
 **This repo builds a library.** There is no game executable here and there
 never will be — the `.exe` is built by *your* game project, which links this.

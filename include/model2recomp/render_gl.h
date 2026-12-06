@@ -62,6 +62,10 @@ const uint8_t *render_gl_readback(void);
 /* The composed frame at the internal resolution, as a PPM. */
 void render_gl_save_scaled_ppm(const char *path);
 
+/* The game is falling behind real time: lower the automatic scale a step
+ * (no effect with MODEL2_SCALE set, or at 1x). */
+void render_gl_running_slow(void);
+
 /* Internal resolution as a multiple of 496x384 (MODEL2_SCALE; 0 = fit the
  * window). */
 int render_gl_scale(void);

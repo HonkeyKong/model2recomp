@@ -373,6 +373,7 @@ static const char *QUAD_FS =
 static bool s_active;
 static int  s_w, s_h;               /* board picture */
 static int  s_scale = 1, s_want_scale = 1, s_fixed_scale;
+static int  s_scale_cap = 8;   /* lowered by render_gl_running_slow() */
 
 static GLuint s_scene_prog, s_quad_prog;
 static GLuint s_vao, s_vbo, s_quad_vao, s_quad_vbo;
@@ -428,6 +429,22 @@ bool render_gl_requested(void)
 }
 
 bool render_gl_active(void) { return s_active; }
+
+/*
+ * The automatic scale is the smallest multiple that covers the picture, which
+ * is more than some GPUs can draw in a field: a Raspberry Pi 5 manages 2x at
+ * 74 fields/s and 3x at 41, against the 57.5 the game needs. When the game
+ * keeps falling behind, platform_frame_sync() says so and the scale comes
+ * down a step, for the rest of the run. MODEL2_SCALE fixes the scale and
+ * turns this off.
+ */
+void render_gl_running_slow(void)
+{
+    if (!s_active || s_fixed_scale || s_scale <= 1 || s_scale_cap < s_scale) return;
+    s_scale_cap = s_scale - 1;
+    s_want_scale = s_scale_cap;
+    printf("[gl] Falling behind at %dx; dropping to %dx\n", s_scale, s_scale_cap);
+}
 int render_gl_scale(void) { return s_scale; }
 
 /*
@@ -781,7 +798,7 @@ void render_gl_compose(const uint8_t *back, const uint8_t *front,
     if (!s_fixed_scale) {
         int sc = (h + s_h - 1) / s_h;
         if (sc < 1) sc = 1;
-        if (sc > 8) sc = 8;
+        if (sc > s_scale_cap) sc = s_scale_cap;
         s_want_scale = sc;
     }
 

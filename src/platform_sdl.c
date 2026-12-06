@@ -673,6 +673,29 @@ void platform_frame_sync(void)
         if (left > 2.0) SDL_Delay((uint32_t)(left - 1.5));
     }
     s_frame_start = now;
+
+    /* Whether the fields are keeping up, over two-second windows: two short
+     * windows in a row - 95% of the rate or less, not a single hitch such as
+     * a dragged window - and the GL renderer drops its scale a step. */
+    {
+        static uint64_t win_start;
+        static int win_fields, short_windows;
+        if (!win_start) win_start = now;
+        win_fields++;
+        double secs = (double)(now - win_start) / freq;
+        if (secs >= 2.0) {
+            if (win_fields < 0.95 * hz * secs) {
+                if (++short_windows >= 2) {
+                    render_gl_running_slow();
+                    short_windows = 0;
+                }
+            } else {
+                short_windows = 0;
+            }
+            win_start = now;
+            win_fields = 0;
+        }
+    }
 }
 
 void platform_get_mouse(int *x, int *y, bool *left_button, bool *right_button,
