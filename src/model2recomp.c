@@ -597,7 +597,8 @@ uint32_t model2recomp_field_sync(void)
     static uint32_t s_next_field_ms = 0;
 
     uint32_t now = SDL_GetTicks();
-    if (!s_in_field && (platform_fast_mode() || (int32_t)(now - s_next_field_ms) >= 0)) {
+    if (!s_in_field && (platform_fast_mode() || platform_display_paced() ||
+                        (int32_t)(now - s_next_field_ms) >= 0)) {
         s_in_field = true;
         s_next_field_ms = now + (FRAME_US / 1000);
 

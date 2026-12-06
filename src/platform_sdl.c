@@ -17,6 +17,7 @@
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 
 static SDL_Window   *s_window = NULL;
 static SDL_Renderer *s_renderer = NULL;
@@ -42,9 +43,47 @@ static void apply_border(void)
 
 static uint64_t s_frame_start = 0;
 
+/* Display-paced mode: vsync sets the field rate (see platform_display_paced). */
+static bool   s_paced = false;
+static double s_refresh_hz = 0.0;   /* the field rate: display Hz / s_vsync_div */
+static int    s_vsync_div = 1;      /* refreshes per field */
+static void choose_pacing(void);
+
 /* Output volume in percent: MODEL2_VOLUME, then - and = in steps of 25. */
 static int s_volume = 100;
-static const double FRAME_TIME_MS = 1000.0 / 57.5; /* Model 2 runs at ~57.5 Hz */
+
+static void choose_pacing(void)
+{
+    if (platform_fast_mode()) return;
+    {
+        SDL_RendererInfo ri;
+        SDL_DisplayMode dm;
+        const char *e = getenv("MODEL2_SYNC");
+        bool want_game = e && !strcmp(e, "game");
+        bool force = e && !strcmp(e, "display");
+        double disp = 0.0;
+        int idx = SDL_GetWindowDisplayIndex(s_window);
+        bool vsync = SDL_GetRendererInfo(s_renderer, &ri) == 0 &&
+                     (ri.flags & SDL_RENDERER_PRESENTVSYNC);
+        if (vsync &&
+            SDL_GetCurrentDisplayMode(idx < 0 ? 0 : idx, &dm) == 0 &&
+            dm.refresh_rate > 0)
+            disp = dm.refresh_rate;
+        int div = (int)(disp / 57.5 + 0.5);
+        if (div < 1) div = 1;
+        double rate = disp > 0 ? disp / div : 0.0;
+        double tol = force ? 0.15 : 0.05;
+        s_paced = !want_game && rate > 0 && fabs(rate / 57.5 - 1.0) <= tol;
+        s_vsync_div = s_paced ? div : 1;
+        s_refresh_hz = rate;
+        if (s_paced)
+            printf("[platform] Pacing: vsync, %d refresh%s per field at %.2f Hz "
+                   "(display %.2f Hz)\n", div, div > 1 ? "es" : "", rate, disp);
+        else
+            printf("[platform] Pacing: board clock 57.5 Hz (display %.2f Hz%s)\n",
+                   disp, disp > 0 ? "" : ", no vsync");
+    }
+}
 
 bool platform_init(const char *title, int width, int height, int scale)
 {
@@ -83,6 +122,25 @@ bool platform_init(const char *title, int width, int height, int scale)
     }
 
     SDL_RenderSetLogicalSize(s_renderer, width, height);
+
+    /*
+     * Pacing. The board runs at 57.5 Hz, which no common display does, so
+     * pacing the game by the clock and presenting with vsync shows frames for
+     * an uneven number of refreshes - at 60 Hz one frame in 23 is held twice,
+     * a judder about 2.5 times a second when the camera pans; at 165 Hz a mix
+     * of three and two. Instead, show each field for a whole number of
+     * refreshes, the number that brings the field rate nearest 57.5 Hz, and
+     * run the fields at that rate (platform_frame_sync): 60 Hz runs one
+     * refresh per field, 4% fast;
+     * 120 Hz two; 165 Hz three, at 54.9 Hz, 4.4% slow. The sound is resampled
+     * to match. If no whole number lands within 5% (144 Hz: 48 or 72 Hz), the
+     * board's own clock paces it as before.
+     *
+     * MODEL2_SYNC=game always keeps the board's 57.5 Hz, which is the right
+     * choice on a variable-refresh (FreeSync/G-Sync) display; =display widens
+     * the tolerance to 15%.
+     */
+    choose_pacing();
 
     /* MODEL2_BORDER=<pixels> starts with a Sinden border that wide (0 or
      * unset: none); F10 toggles it, at that width or 12. */
@@ -270,6 +328,11 @@ bool platform_poll_events(void)
         switch (event.type) {
             case SDL_QUIT:
                 return false;
+            case SDL_WINDOWEVENT:
+                /* Dragged onto a monitor with another refresh rate. */
+                if (event.window.event == SDL_WINDOWEVENT_DISPLAY_CHANGED)
+                    choose_pacing();
+                break;
             case SDL_KEYDOWN: {
                 SDL_Keycode k = event.key.keysym.sym;
                 bool alt = (event.key.keysym.mod & KMOD_ALT) != 0;
@@ -310,6 +373,40 @@ bool platform_poll_events(void)
     return true;
 }
 
+static void pace_log(void)
+{
+    /* MODEL2_PACELOG=1: once a second, fields shown and how many field
+     * periods apart their presents returned (1 is on time). */
+    {
+        static int on = -1;
+        static uint64_t last, second;
+        static int hist[6], n;
+        if (on < 0) on = getenv("MODEL2_PACELOG") != NULL;
+        if (on) {
+            uint64_t now = SDL_GetPerformanceCounter();
+            double f = (double)SDL_GetPerformanceFrequency();
+            double per = 1.0 / (s_paced ? s_refresh_hz : 57.5);
+            if (last) {
+                int k = (int)((double)(now - last) / f / per + 0.5);
+                hist[k < 0 ? 0 : k > 5 ? 5 : k]++;
+            }
+            last = now;
+            n++;
+            if (!second) second = now;
+            if ((double)(now - second) / f >= 1.0) {
+                printf("[pace] %d fields/s; gaps in field periods 0:%d 1:%d 2:%d 3:%d 4:%d 5+:%d; "
+                       "audio queued %.0f ms\n",
+                       n, hist[0], hist[1], hist[2], hist[3], hist[4], hist[5],
+                       s_audio_dev ? SDL_GetQueuedAudioSize(s_audio_dev) / 4.0 / 44.1 : 0.0);
+                fflush(stdout);
+                memset(hist, 0, sizeof(hist));
+                n = 0;
+                second = now;
+            }
+        }
+    }
+}
+
 void platform_present_frame(const uint8_t *framebuffer, int width, int height)
 {
     if (!s_texture || !s_renderer || !framebuffer) return;
@@ -326,6 +423,7 @@ void platform_present_frame(const uint8_t *framebuffer, int width, int height)
         SDL_RenderCopy(s_renderer, s_texture, NULL, NULL);
     }
     SDL_RenderPresent(s_renderer);
+    pace_log();
 }
 
 void platform_set_volume(int percent)
@@ -357,6 +455,39 @@ static int16_t apply_volume(int16_t in)
     return (int16_t)v;
 }
 
+/*
+ * Display pacing makes a field last one refresh instead of 1/57.5 s, so each
+ * field's sound has to be squeezed to 44100/refresh samples. A linear
+ * resampler does it, and its ratio is nudged by how much is queued - up to
+ * half a percent either way - so a display that runs at 59.94 rather than
+ * the 60 it reports, or a dropped vblank, never drains or floods the queue.
+ */
+static int resample(const int16_t *in, int n_in, int16_t *out, int max_out)
+{
+    static double pos = 0.0;                 /* into in[], carried over */
+    const double target = 44100.0 * 0.05;    /* 50 ms queued */
+    double queued = (double)SDL_GetQueuedAudioSize(s_audio_dev) / 4.0;
+    double adjust = 1.0 + 0.005 * (target - queued) / target;
+    if (adjust < 0.995) adjust = 0.995;
+    if (adjust > 1.005) adjust = 1.005;
+    double out_per_in = (44100.0 / s_refresh_hz) / (double)n_in * adjust;
+    double step = 1.0 / out_per_in;
+    int n = 0;
+    while (pos < (double)n_in && n < max_out) {
+        int i = (int)pos;
+        double f = pos - i;
+        for (int c = 0; c < 2; c++) {
+            double a = in[i * 2 + c];
+            double b = (i + 1 < n_in) ? in[(i + 1) * 2 + c] : in[i * 2 + c];
+            out[n * 2 + c] = (int16_t)(a + (b - a) * f);
+        }
+        n++;
+        pos += step;
+    }
+    pos -= (double)n_in;
+    return n;
+}
+
 void platform_queue_audio(const int16_t *samples, int num_samples)
 {
     if (s_audio_dev > 0 && samples && s_volume != 100) {
@@ -367,6 +498,12 @@ void platform_queue_audio(const int16_t *samples, int num_samples)
             buf[i] = apply_volume(samples[i]);
         samples = buf;
         num_samples = n / 2;
+    }
+    if (s_audio_dev > 0 && samples && s_paced) {
+        static int16_t rs[8192];
+        num_samples = resample(samples, num_samples, rs,
+                               (int)(sizeof(rs) / sizeof(rs[0]) / 2));
+        samples = rs;
     }
     if (s_audio_dev > 0 && samples) {
         /* A run faster than real time (MODEL2_FAST, or catching up after a
@@ -394,19 +531,49 @@ bool platform_fast_mode(void)
     return fast != 0;
 }
 
+bool platform_display_paced(void)
+{
+    return s_paced;
+}
+
+/*
+ * Fields run to the clock, at the field rate chosen in choose_pacing() -
+ * 57.5 Hz, or the display's rate over a whole number of refreshes. Each
+ * field's deadline is the last one plus a period, not "now" plus a period,
+ * so the rate does not drift with when the field happened to end, and the
+ * last millisecond or two is spun rather than slept, since SDL_Delay only
+ * promises whole milliseconds and often oversleeps by one.
+ *
+ * This does not lean on vsync to pace anything. Whether a present waits for
+ * the vblank is up to the driver and compositor - on one GNOME desktop it did
+ * on the 60 Hz monitor and not on the 165 Hz one - and pacing by it ran the
+ * game 15% fast there. Vsync only keeps the picture from tearing; at a whole
+ * number of refreshes per field, frames land evenly anyway.
+ */
 void platform_frame_sync(void)
 {
     if (platform_fast_mode())
         return;
 
+    static uint64_t deadline;
+    double freq = (double)SDL_GetPerformanceFrequency();
+    double hz = s_paced ? s_refresh_hz : 57.5;
+    uint64_t period = (uint64_t)(freq / hz);
     uint64_t now = SDL_GetPerformanceCounter();
-    double elapsed = (double)(now - s_frame_start) / SDL_GetPerformanceFrequency() * 1000.0;
 
-    if (elapsed < FRAME_TIME_MS) {
-        SDL_Delay((uint32_t)(FRAME_TIME_MS - elapsed));
+    /* Fell more than two fields behind (a stall, a dragged window): start
+     * counting again from now rather than racing to catch up. */
+    if (!deadline || now > deadline + 2 * period)
+        deadline = now;
+    deadline += period;
+
+    for (;;) {
+        now = SDL_GetPerformanceCounter();
+        if (now >= deadline) break;
+        double left = (double)(deadline - now) / freq * 1000.0;
+        if (left > 2.0) SDL_Delay((uint32_t)(left - 1.5));
     }
-
-    s_frame_start = SDL_GetPerformanceCounter();
+    s_frame_start = now;
 }
 
 void platform_get_mouse(int *x, int *y, bool *left_button, bool *right_button,

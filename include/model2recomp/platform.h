@@ -52,6 +52,9 @@ void platform_frame_sync(void);
  * for the wall clock, so an automated run finishes in seconds. */
 bool platform_fast_mode(void);
 
+/* True when vsync paces the fields (a display near 60 Hz; MODEL2_SYNC). */
+bool platform_display_paced(void);
+
 /* Get mouse position and button state (for lightgun) */
 void platform_get_mouse(int *x, int *y, bool *left_button, bool *right_button,
                         bool *middle_button);
