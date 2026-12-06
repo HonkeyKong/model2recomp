@@ -130,7 +130,7 @@ bool platform_init(const char *title, int width, int height, int scale)
     s_height = height;
 
     /* The 3D is drawn with OpenGL (render_gl.c) unless MODEL2_RENDERER says
-     * otherwise or the video driver is dummy, on a core 3.3 context of its
+     * otherwise or the video driver is dummy, on a 3.3 core (or 3.1) context of its
      * own rather than through SDL_Renderer. MODEL2_HIDDEN=1
      * keeps the window unmapped, for a run that only takes screenshots. */
     bool want_gl = render_gl_requested();
@@ -157,6 +157,13 @@ bool platform_init(const char *title, int width, int height, int scale)
 
     if (want_gl) {
         s_gl = SDL_GL_CreateContext(s_window);
+        if (!s_gl) {
+            /* No 3.3 core profile (the Raspberry Pi 5's V3D stops at 3.1):
+             * ask for 3.1, which has everything the renderer uses. */
+            SDL_GL_SetAttribute(SDL_GL_CONTEXT_MINOR_VERSION, 1);
+            SDL_GL_SetAttribute(SDL_GL_CONTEXT_PROFILE_MASK, 0);
+            s_gl = SDL_GL_CreateContext(s_window);
+        }
         if (s_gl && SDL_GL_MakeCurrent(s_window, s_gl) == 0 &&
             render_gl_init(width, height)) {
             SDL_GL_SetSwapInterval(platform_fast_mode() ? 0 : 1);

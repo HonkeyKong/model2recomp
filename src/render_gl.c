@@ -153,7 +153,6 @@ static bool load_gl(void)
 /* ---- Shaders ---- */
 
 static const char *SCENE_VS =
-    "#version 330 core\n"
     "in vec2 a_pos;\n"
     "in vec3 a_tex;\n"          /* 1/z, u/z, v/z */
     "in float a_depth;\n"
@@ -170,7 +169,6 @@ static const char *SCENE_VS =
     "}\n";
 
 static const char *SCENE_FS =
-    "#version 330 core\n"
     "noperspective in vec3 v_tex;\n"
     "flat in int v_poly;\n"
     "uniform usamplerBuffer u_tex0, u_tex1;\n"   /* texture RAM, 32-bit words */
@@ -220,8 +218,21 @@ static const char *SCENE_FS =
     "\n"
     "int fast_log2(float value) {\n"
     "    if (value < 0.0) return 0;\n"
+    "#if __VERSION__ >= 330\n"
     "    uint ival = floatBitsToUint(value) >> 16;\n"
     "    return ((int(ival >> 7) - 127) << 8) | LOG2T[ival & 127u];\n"
+    "#else\n"
+    /* GLSL 1.40 has no bit cast. The same two fields - the exponent and the
+     * mantissa's top seven bits - come out exactly from arithmetic: log2's
+     * guess at the exponent is checked against exp2 either side, and
+     * dividing by a power of two and scaling by 128 are exact. */
+    "    if (value == 0.0) return (-127 << 8) | LOG2T[0];\n"
+    "    int e = int(floor(log2(value)));\n"
+    "    if (exp2(float(e)) > value) e--;\n"
+    "    if (exp2(float(e + 1)) <= value) e++;\n"
+    "    int m = int((value / exp2(float(e)) - 1.0) * 128.0);\n"
+    "    return (e << 8) | LOG2T[m];\n"
+    "#endif\n"
     "}\n"
     "\n"
     "uint fetch(int miplevel, int u, int v) {\n"
@@ -338,7 +349,6 @@ static const char *SCENE_FS =
     "}\n";
 
 static const char *QUAD_VS =
-    "#version 330 core\n"
     "in vec2 a_pos;\n"
     "out vec2 v_uv;\n"
     "void main() {\n"
@@ -347,7 +357,6 @@ static const char *QUAD_VS =
     "}\n";
 
 static const char *QUAD_FS =
-    "#version 330 core\n"
     "in vec2 v_uv;\n"
     "uniform sampler2D u_img;\n"
     "uniform int u_flip;\n"      /* the scene FBO is already bottom-up */
@@ -421,10 +430,20 @@ bool render_gl_requested(void)
 bool render_gl_active(void) { return s_active; }
 int render_gl_scale(void) { return s_scale; }
 
+/*
+ * The shaders are written to GLSL 1.40 - OpenGL 3.1 - and nothing later:
+ * buffer textures, integer textures, texelFetch, flat and noperspective are
+ * all there. A 3.3 context gets "#version 330 core" in front of them, which
+ * changes nothing they do; a 3.1 one, which is what the Raspberry Pi 5's
+ * V3D driver offers, gets "#version 140".
+ */
+static const char *s_glsl_version = "#version 330 core\n";
+
 static GLuint compile(GLenum type, const char *src)
 {
     GLuint sh = p_glCreateShader(type);
-    p_glShaderSource(sh, 1, &src, NULL);
+    const char *srcs[2] = { s_glsl_version, src };
+    p_glShaderSource(sh, 2, srcs, NULL);
     p_glCompileShader(sh);
     GLint ok = 0;
     p_glGetShaderiv(sh, GL_COMPILE_STATUS, &ok);
@@ -519,6 +538,17 @@ bool render_gl_init(int width, int height)
         s_scale = s_want_scale = s_fixed_scale ? s_fixed_scale : 1;
     }
 
+    {
+        int maj = 0, min = 0;
+        const char *v = (const char *)p_glGetString(GL_VERSION);
+        if (!v || sscanf(v, "%d.%d", &maj, &min) != 2 || maj < 3 || (maj == 3 && min < 1)) {
+            fprintf(stderr, "[gl] OpenGL %s; 3.1 or later is needed\n", v ? v : "?");
+            return false;
+        }
+        if (maj == 3 && min < 3)
+            s_glsl_version = "#version 140\n";
+    }
+
     static const char *scene_attrs[] = { "a_pos", "a_tex", "a_depth", "a_poly" };
     static const char *quad_attrs[] = { "a_pos" };
     s_scene_prog = link(SCENE_VS, SCENE_FS, scene_attrs, 4);
@@ -594,7 +624,8 @@ bool render_gl_init(int width, int height)
         fprintf(stderr, "[gl] init error 0x%X\n", err);
         return false;
     }
-    printf("[gl] OpenGL renderer: %s\n", (const char *)p_glGetString(GL_RENDERER));
+    printf("[gl] OpenGL renderer: %s (%s)\n", (const char *)p_glGetString(GL_RENDERER),
+           (const char *)p_glGetString(GL_VERSION));
     s_active = true;
     return true;
 }

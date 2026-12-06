@@ -101,7 +101,7 @@ output pixels, so at 3x it reads as transparency rather than a coarse
 checker; `MODEL2_STIPPLE=board` keeps the board's grid. Screenshots read the
 frame back at 496x384; `MODEL2_SHOT_HIRES=1` also writes the full internal
 resolution. `MODEL2_RENDERER=software` uses the software rasterizer, as do
-headless runs (`SDL_VIDEODRIVER=dummy`) and machines without OpenGL 3.3.
+headless runs (`SDL_VIDEODRIVER=dummy`) and machines without OpenGL 3.1.
 
 **Lightguns.** A Sinden, GUN4IR or Aimtrak in mouse mode reports where it
 points on the screen, not how far it moved. On Linux the game reads that
@@ -269,6 +269,21 @@ cmake -B build -DCMAKE_TOOLCHAIN_FILE=C:/vcpkg/scripts/buildsystems/vcpkg.cmake 
                -DVCPKG_TARGET_TRIPLET=x64-windows
 cmake --build build --config Release
 ```
+
+For a **Raspberry Pi 5** (64-bit Raspberry Pi OS), cross-compile from an
+x86-64 Linux host against a copy of the Pi's root filesystem with
+`libsdl2-dev` installed. It needs clang and lld:
+
+```bash
+cmake -B build-rpi5 -DCMAKE_TOOLCHAIN_FILE=cmake/toolchains/rpi5-aarch64.cmake \
+                    -DRPI_SYSROOT=/path/to/sysroot
+cmake --build build-rpi5 -j
+```
+
+The toolchain file explains why it is clang rather than a distribution's
+`aarch64-linux-gnu-gcc`. On the Pi the OpenGL renderer runs on V3D's OpenGL
+3.1; at 2x it keeps up with the board, at 3x it does not, so set
+`MODEL2_SCALE=2` there.
 
 **This repo builds a library.** There is no game executable here and there
 never will be — the `.exe` is built by *your* game project, which links this.
