@@ -1,5 +1,5 @@
 /*
- * OpenGL renderer (MODEL2_RENDERER=gl).
+ * OpenGL renderer (the default; MODEL2_RENDERER=software turns it off).
  *
  * The 3D scene is drawn on the GPU at a multiple of the board's 496x384 from
  * the same polygon list the software rasterizer uses, with the rasterizer's
@@ -19,7 +19,8 @@
 extern "C" {
 #endif
 
-/* Whether MODEL2_RENDERER=gl asked for this renderer; read once. */
+/* Whether to use this renderer: MODEL2_RENDERER, else yes unless the video
+ * driver is dummy; read once. */
 bool render_gl_requested(void);
 /* True once render_gl_init() has succeeded. */
 bool render_gl_active(void);

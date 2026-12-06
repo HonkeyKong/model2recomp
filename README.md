@@ -90,14 +90,18 @@ sweep has built plays with `tools/play.sh <set>`.
 | `F10` | White border around the picture, for Sinden lightguns (`MODEL2_BORDER=<pixels>` starts with one that wide; default 12) |
 | `Esc` | Leaves fullscreen; in a window, quits |
 
-**OpenGL renderer.** `MODEL2_RENDERER=gl` draws the 3D on the GPU at a
-multiple of the board's 496x384: by default the smallest multiple that covers
-the picture on screen (3x on a 1080p display), or `MODEL2_SCALE=1`..`8`. It
-runs the software rasterizer's own per-pixel rules in a shader - at 1x the
-two agree on all but a few edge pixels - and the tilemaps stay at native
-resolution, so the HUD keeps its pixel art. It is also about twice as fast,
-whatever the scale. Screenshots read the frame back at 496x384;
-`MODEL2_SHOT_HIRES=1` also writes the full internal resolution.
+**OpenGL renderer.** The 3D is drawn on the GPU at a multiple of the
+board's 496x384: by default the smallest multiple that covers the picture on
+screen (3x on a 1080p display), or `MODEL2_SCALE=1`..`8`. It runs the
+software rasterizer's own per-pixel rules in a shader - at 1x the two agree
+on all but a few edge pixels - and the tilemaps stay at native resolution,
+so the HUD keeps its pixel art. It is also about twice as fast, whatever the
+scale. The checkerboard the board uses for see-through polygons is woven on
+output pixels, so at 3x it reads as transparency rather than a coarse
+checker; `MODEL2_STIPPLE=board` keeps the board's grid. Screenshots read the
+frame back at 496x384; `MODEL2_SHOT_HIRES=1` also writes the full internal
+resolution. `MODEL2_RENDERER=software` uses the software rasterizer, as do
+headless runs (`SDL_VIDEODRIVER=dummy`) and machines without OpenGL 3.3.
 
 **Lightguns.** A Sinden, GUN4IR or Aimtrak in mouse mode reports where it
 points on the screen, not how far it moved. On Linux the game reads that

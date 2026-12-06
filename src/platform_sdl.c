@@ -24,7 +24,7 @@
 static SDL_Window   *s_window = NULL;
 static SDL_Renderer *s_renderer = NULL;
 static SDL_Texture  *s_texture = NULL;
-static SDL_GLContext s_gl = NULL;       /* MODEL2_RENDERER=gl: no SDL_Renderer */
+static SDL_GLContext s_gl = NULL;       /* the GL renderer: no SDL_Renderer */
 static SDL_AudioDeviceID s_audio_dev = 0;
 
 static int s_width = 0;
@@ -129,8 +129,9 @@ bool platform_init(const char *title, int width, int height, int scale)
     s_width = width;
     s_height = height;
 
-    /* MODEL2_RENDERER=gl draws the 3D with OpenGL (render_gl.c), on a core
-     * 3.3 context of its own rather than through SDL_Renderer. MODEL2_HIDDEN=1
+    /* The 3D is drawn with OpenGL (render_gl.c) unless MODEL2_RENDERER says
+     * otherwise or the video driver is dummy, on a core 3.3 context of its
+     * own rather than through SDL_Renderer. MODEL2_HIDDEN=1
      * keeps the window unmapped, for a run that only takes screenshots. */
     bool want_gl = render_gl_requested();
     uint32_t wflags = SDL_WINDOW_RESIZABLE |

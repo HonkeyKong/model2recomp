@@ -1608,7 +1608,7 @@ static void setup_shading(const polygon_t *poly, shading_t *sh)
 }
 
 /*
- * MODEL2_RENDERER=gl: hand a projected polygon to the GPU instead of filling
+ * The GL renderer: hand a projected polygon to the GPU instead of filling
  * it here. The record carries what setup_shading resolved, in the layout the
  * fragment shader reads (render_gl.c), and the viewport as fill_triangle
  * clips it: board pixels, the maximum exclusive.

@@ -11,7 +11,8 @@
  * "already covered" test is: each polygon gets a depth one step further than
  * the last and the depth test keeps the nearest, and pixels the rasterizer
  * would skip - the checkerboard, translucent texels - are discarded before
- * they write depth.
+ * they write depth. Above 1x the checkerboard is on output pixels (see
+ * stipple_board).
  *
  * Functions are loaded through SDL_GL_GetProcAddress, so there is no loader
  * library to depend on.
@@ -179,6 +180,7 @@ static const char *SCENE_FS =
     "uniform int u_gamma[256];\n"
     "uniform float u_scale;\n"
     "uniform float u_height;\n"
+    "uniform float u_stipple;\n"                /* checkerboard cell, in FBO pixels */
     "out vec4 o_color;\n"
     "\n"
     "/* Per-polygon state, as geometry.c's shading_t. */\n"
@@ -301,7 +303,10 @@ static const char *SCENE_FS =
     "    vec2 p = vec2(gl_FragCoord.x, u_height * u_scale - gl_FragCoord.y) / u_scale;\n"
     "    int ix = int(floor(p.x)), iy = int(floor(p.y));\n"
     "    if (ix < r4.x || ix >= r4.y || iy < r4.z || iy >= r4.w) discard;\n"
-    "    if ((flags & 4) != 0 && ((ix ^ iy) & 1) == 0) discard;\n"
+    "    if ((flags & 4) != 0) {\n"
+    "        ivec2 c = ivec2(floor(p * u_scale / u_stipple));\n"
+    "        if (((c.x ^ c.y) & 1) == 0) discard;\n"
+    "    }\n"
     "\n"
     "    if ((flags & 1) == 0) { o_color = shade(uint(poly_luma) >> 2); return; }\n"
     "\n"
@@ -366,7 +371,7 @@ static GLuint s_buf[5], s_btex[5];  /* tex0, tex1, luma, xlat, polys */
 static GLuint s_fbo, s_fbo_color, s_fbo_depth;
 static GLuint s_native_fbo, s_native_color;
 static GLuint s_back_tex, s_front_tex;
-static GLint  s_u_size, s_u_scale, s_u_height, s_u_gamma, s_u_flip;
+static GLint  s_u_size, s_u_scale, s_u_height, s_u_gamma, s_u_flip, s_u_stipple;
 
 typedef struct {
     float x, y, ooz, uoz, voz, depth;
@@ -381,12 +386,34 @@ static size_t s_npolys, s_cap_polys;
 static uint8_t *s_readback;
 static const uint8_t *s_last_back, *s_last_front;
 
+/*
+ * The checkerboard is the board's 50% transparency: every other pixel of the
+ * polygon is skipped. At a higher scale it is done on output pixels, a
+ * finer weave that reads as see-through as the original did on a CRT; at
+ * 1x the two are the same. MODEL2_STIPPLE=board keeps it on the board's own
+ * grid, a checker of scale x scale cells.
+ */
+static bool stipple_board(void)
+{
+    static int b = -1;
+    if (b < 0) {
+        const char *e = getenv("MODEL2_STIPPLE");
+        b = (e && !strcmp(e, "board")) ? 1 : 0;
+    }
+    return b != 0;
+}
+
 bool render_gl_requested(void)
 {
     static int want = -1;
     if (want < 0) {
+        /* The default, except under SDL's dummy video driver (headless runs
+         * and the corpus sweep), which has no GL; MODEL2_RENDERER=software
+         * (or anything but gl) keeps the software rasterizer. */
         const char *e = getenv("MODEL2_RENDERER");
-        want = (e && !strcmp(e, "gl")) ? 1 : 0;
+        const char *drv = getenv("SDL_VIDEODRIVER");
+        if (e && *e) want = !strcmp(e, "gl");
+        else want = !(drv && !strcmp(drv, "dummy"));
     }
     return want != 0;
 }
@@ -502,6 +529,7 @@ bool render_gl_init(int width, int height)
     s_u_size = p_glGetUniformLocation(s_scene_prog, "u_size");
     s_u_scale = p_glGetUniformLocation(s_scene_prog, "u_scale");
     s_u_height = p_glGetUniformLocation(s_scene_prog, "u_height");
+    s_u_stipple = p_glGetUniformLocation(s_scene_prog, "u_stipple");
     s_u_gamma = p_glGetUniformLocation(s_scene_prog, "u_gamma");
     p_glUniform1i(p_glGetUniformLocation(s_scene_prog, "u_tex0"), 0);
     p_glUniform1i(p_glGetUniformLocation(s_scene_prog, "u_tex1"), 1);
@@ -662,6 +690,7 @@ void render_gl_end_scene(void)
         p_glUniform2f(s_u_size, (float)s_w, (float)s_h);
         p_glUniform1f(s_u_scale, (float)s_scale);
         p_glUniform1f(s_u_height, (float)s_h);
+        p_glUniform1f(s_u_stipple, stipple_board() ? (float)s_scale : 1.0f);
         for (int i = 0; i < 5; i++) {
             p_glActiveTexture(GL_TEXTURE0 + (GLenum)i);
             p_glBindTexture(GL_TEXTURE_BUFFER, s_btex[i]);
