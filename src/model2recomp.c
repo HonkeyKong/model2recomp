@@ -16,6 +16,7 @@
 #include "model2recomp/timer.h"
 #include "model2recomp/eeprom.h"
 #include "model2recomp/platform.h"
+#include "model2recomp/render_gl.h"
 #ifdef _WIN32
 #include <direct.h>
 #else
@@ -528,7 +529,10 @@ void model2recomp_dispatch_irq(void)
 
 void model2recomp_save_ppm(const char *path)
 {
-    const uint8_t *fb = video_get_framebuffer();
+    /* With the GL renderer the scene is only on the GPU: read the composed
+     * frame back at the board's size. */
+    const uint8_t *fb = render_gl_active() ? render_gl_readback()
+                                           : video_get_framebuffer();
     if (!fb) return;
 
     FILE *f = fopen(path, "wb");
@@ -543,6 +547,14 @@ void model2recomp_save_ppm(const char *path)
     fclose(f);
 
     printf("[model2recomp] Wrote %s (%dx%d)\n", path, FB_WIDTH, FB_HEIGHT);
+
+    /* MODEL2_SHOT_HIRES=1 with the GL renderer: the full internal resolution
+     * as well, beside it. */
+    if (render_gl_active() && render_gl_scale() > 1 && getenv("MODEL2_SHOT_HIRES")) {
+        char hp[1100];
+        snprintf(hp, sizeof(hp), "%s.hi.ppm", path);
+        render_gl_save_scaled_ppm(hp);
+    }
 }
 
 /* --- Video field sync (see model2recomp.h) --- */

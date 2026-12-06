@@ -43,6 +43,7 @@ add_library(model2recomp STATIC
     src/scsp.c
     src/io.c
     src/gun_evdev.c
+    src/render_gl.c
     src/timer.c
     src/eeprom.c
     src/platform_sdl.c

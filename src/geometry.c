@@ -22,6 +22,7 @@
 
 #include "model2recomp/video.h"
 #include "model2recomp/bus.h"
+#include "model2recomp/render_gl.h"
 #include <math.h>
 #include <float.h>
 #include <stdbool.h>
@@ -1606,6 +1607,53 @@ static void setup_shading(const polygon_t *poly, shading_t *sh)
     }
 }
 
+/*
+ * MODEL2_RENDERER=gl: hand a projected polygon to the GPU instead of filling
+ * it here. The record carries what setup_shading resolved, in the layout the
+ * fragment shader reads (render_gl.c), and the viewport as fill_triangle
+ * clips it: board pixels, the maximum exclusive.
+ */
+static void emit_gl_polygon(const polygon_t *poly, const shading_t *sh)
+{
+    if (!sh->textured && sh->translucent)
+        return;     /* draws nothing, as fill_triangle */
+
+    const uint16_t *xlat = video_get_colorxlat();
+    int xoff, yoff;
+    video_get_crtc_offsets(&xoff, &yoff);
+    int vx0 = poly->viewport[0] + xoff, vx1 = poly->viewport[2] + xoff + 1;
+    int vy0 = (384 - poly->viewport[3]) + yoff, vy1 = (384 - poly->viewport[1]) + yoff + 1;
+    if (vx0 < 0) vx0 = 0;
+    if (vy0 < 0) vy0 = 0;
+    if (vx1 > FB_WIDTH)  vx1 = FB_WIDTH;
+    if (vy1 > FB_HEIGHT) vy1 = FB_HEIGHT;
+    if (vx0 >= vx1 || vy0 >= vy1) return;
+
+    int32_t flags = (sh->textured ? 1 : 0) | (sh->translucent ? 2 : 0) |
+                    (sh->checker ? 4 : 0) | (sh->mirrorx ? 8 : 0) |
+                    (sh->mirrory ? 16 : 0) | (sh->wrapx ? 32 : 0) |
+                    (sh->wrapy ? 64 : 0) | (sh->utex ? 128 : 0);
+    int32_t rec[RENDER_GL_POLY_INTS] = {
+        (int32_t)(sh->ramp_r - xlat), (int32_t)(sh->ramp_g - xlat),
+        (int32_t)(sh->ramp_b - xlat), (int32_t)sh->lumabase,
+        (int32_t)sh->poly_luma, flags, (int32_t)sh->texwidth, (int32_t)sh->texheight,
+        (int32_t)sh->texx, (int32_t)sh->texy, (int32_t)sh->utexx, (int32_t)sh->utexy,
+        sh->texlod, sh->max_level,
+        sh->textured ? (sh->sheet[0] == video_get_texture_ram(0) ? 0 : 1) : 0,
+        sh->utexminlod,
+        vx0, vx1, vy0, vy1,
+    };
+    render_gl_vertex_t v[MAX_VERTS];
+    for (int i = 0; i < poly->num_vertices; i++) {
+        v[i].x = poly->v[i].x;
+        v[i].y = poly->v[i].y;
+        v[i].ooz = poly->v[i].pz;
+        v[i].uoz = poly->v[i].pu;
+        v[i].voz = poly->v[i].pv;
+    }
+    render_gl_add_polygon(v, poly->num_vertices, rec);
+}
+
 void geo_render_polygons(void)
 {
     raster_state_t *raster = s_raster;
@@ -1624,10 +1672,17 @@ void geo_render_polygons(void)
     if (s_render_done)
         return;
 
-    memset(s_destmap, 0, (size_t)FB_STRIDE * FB_HEIGHT * sizeof(uint32_t));
+    bool gl = render_gl_active();
+    if (gl) {
+        render_gl_begin_scene();
+    } else {
+        memset(s_destmap, 0, (size_t)FB_STRIDE * FB_HEIGHT * sizeof(uint32_t));
+    }
 
-    if (raster->poly_list_index == 0)
+    if (raster->poly_list_index == 0) {
+        if (gl) render_gl_end_scene();
         return;
+    }
 
     for (int window = raster->cur_window; window >= 0; window--) {
         for (int32_t z = raster->min_z; z <= raster->max_z; z++) {
@@ -1690,15 +1745,20 @@ void geo_render_polygons(void)
                         }
                     }
 
-                    for (int i = 1; i + 1 < poly->num_vertices; i++)
-                        fill_triangle(&poly->v[0], &poly->v[i], &poly->v[i + 1],
-                                      &sh, poly->viewport);
+                    if (gl)
+                        emit_gl_polygon(poly, &sh);
+                    else
+                        for (int i = 1; i + 1 < poly->num_vertices; i++)
+                            fill_triangle(&poly->v[0], &poly->v[i], &poly->v[i + 1],
+                                          &sh, poly->viewport);
                 }
                 poly = poly->next;
             }
         }
     }
 
+    if (gl)
+        render_gl_end_scene();
     s_render_done = true;
 }
 

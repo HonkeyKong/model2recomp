@@ -35,6 +35,14 @@ BSD-3-Clause — ported from MAME
                                    model2rd.ipp takes it from there too)
                                 (c) Aaron Giles
 
+    src/render_gl.c             sega/model2rd.ipp, video/voodoo_render.cpp
+                                  (the same texel path, colour translate and
+                                   fast_log2 as src/geometry.c, rewritten as
+                                   a GLSL fragment shader)
+                                (c) R. Belmont; Olivier Galibert; ElSemi;
+                                    Angelo Salese; Matthew Daniels;
+                                    Aaron Giles
+
     src/copro.c                 cpu/mb86233/mb86233.cpp
     include/model2recomp/copro.h  (MB86233 instruction set, ALU, addressing)
                                 (c) Olivier Galibert

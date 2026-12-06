@@ -10,6 +10,7 @@
  */
 
 #include "model2recomp/video.h"
+#include "model2recomp/render_gl.h"
 #include "model2recomp/bus.h"
 #include "model2recomp/copro.h"
 #include <stdio.h>
@@ -19,6 +20,8 @@
 
 /* Video state */
 static uint8_t *s_framebuffer = NULL;   /* 496x384 RGBX8888 output */
+static uint8_t *s_front = NULL;         /* GL renderer: front tilemaps, alpha 0 = none */
+static uint8_t *s_target = NULL;        /* where tilemap_draw_rect writes */
 static uint16_t *s_fbvramA = NULL;      /* 512x400 x 16bpp bank A */
 static uint16_t *s_fbvramB = NULL;      /* 512x400 x 16bpp bank B */
 static uint32_t *s_textureram0 = NULL;  /* 2MB texture RAM 0 */
@@ -41,6 +44,8 @@ static uint32_t s_zclip = 0;
 void video_init(void)
 {
     s_framebuffer  = (uint8_t *)calloc(1, FB_WIDTH * FB_HEIGHT * 4);
+    s_front        = (uint8_t *)calloc(1, FB_WIDTH * FB_HEIGHT * 4);
+    s_target       = s_framebuffer;
     s_fbvramA      = (uint16_t *)calloc(1, 512 * 400 * 2);
     s_fbvramB      = (uint16_t *)calloc(1, 512 * 400 * 2);
     s_textureram0  = (uint32_t *)calloc(1, 0x200000);  /* 2MB */
@@ -57,6 +62,7 @@ void video_init(void)
 void video_shutdown(void)
 {
     free(s_framebuffer);  s_framebuffer = NULL;
+    free(s_front);        s_front = NULL;
     free(s_fbvramA);      s_fbvramA = NULL;
     free(s_fbvramB);      s_fbvramB = NULL;
     free(s_textureram0);  s_textureram0 = NULL;
@@ -513,7 +519,7 @@ static void tilemap_draw_rect(int layer, int pass, int opaque, int win,
         int src_y = (y + scroll_y) & 0x1FF;
         int tile_row = src_y >> 3;
         int fine_y = src_y & 7;
-        uint8_t *dst_row = s_framebuffer + (size_t)y * FB_WIDTH * 4;
+        uint8_t *dst_row = s_target + (size_t)y * FB_WIDTH * 4;
 
         for (int x = x0; x < x1; x++) {
             if (win >= 0) {
@@ -634,8 +640,20 @@ void video_render_frame(void)
      * Frame composition, following model2_v.cpp: the tilemaps split around the
      * 3D scene. Layers draw back to front, layer 3 lowest.
      */
+    s_target = s_framebuffer;
     for (int layer = 3; layer >= 0; layer--)
         tilemap_draw_layer(layer, 0, layer >= 2);
+
+    /* The GL renderer composes the scene itself: the back tilemaps stay in
+     * the framebuffer and the front ones go to their own layer. */
+    if (render_gl_active()) {
+        memset(s_front, 0, (size_t)FB_WIDTH * FB_HEIGHT * 4);
+        s_target = s_front;
+        for (int layer = 3; layer >= 0; layer--)
+            tilemap_draw_layer(layer, 1, 0);
+        s_target = s_framebuffer;
+        return;
+    }
 
     /*
      * The 3D scene, over the back tilemaps and under the front ones. Only
@@ -670,4 +688,9 @@ void video_render_frame(void)
 const uint8_t *video_get_framebuffer(void)
 {
     return s_framebuffer;
+}
+
+const uint8_t *video_get_front_layer(void)
+{
+    return s_front;
 }

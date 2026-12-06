@@ -67,6 +67,9 @@ void geo_render_polygons(void);
 const uint32_t *geo_get_destmap(void);
 const uint8_t *geo_get_gamma(void);
 
+/* GL renderer: the in-front-of-3D tilemaps, RGBX with alpha 0 where none. */
+const uint8_t *video_get_front_layer(void);
+
 /* Polygons produced by the last geo_parse. */
 uint32_t geo_polygon_count(void);
 

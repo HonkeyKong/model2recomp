@@ -7,6 +7,8 @@
 
 #include "model2recomp/platform.h"
 #include "model2recomp/gun_evdev.h"
+#include "model2recomp/render_gl.h"
+#include "model2recomp/video.h"
 
 #ifdef _MSC_VER
 #pragma comment(lib, "SDL2.lib")
@@ -22,6 +24,7 @@
 static SDL_Window   *s_window = NULL;
 static SDL_Renderer *s_renderer = NULL;
 static SDL_Texture  *s_texture = NULL;
+static SDL_GLContext s_gl = NULL;       /* MODEL2_RENDERER=gl: no SDL_Renderer */
 static SDL_AudioDeviceID s_audio_dev = 0;
 
 static int s_width = 0;
@@ -33,6 +36,36 @@ static int s_border_width = 12;
 
 static int s_grab_mode = -1;   /* MODEL2_GRAB; -1 = fullscreen only */
 static void apply_grab(void);
+
+/*
+ * Where the bordered picture sits in a w x h area: the largest rectangle of
+ * its aspect ratio, centred - what SDL_RenderSetLogicalSize does for the
+ * SDL_Renderer path, done by hand for the GL one.
+ */
+static void picture_rect(int w, int h, float *ox, float *oy, float *ow, float *oh)
+{
+    float lw = (float)(s_width + 2 * s_border), lh = (float)(s_height + 2 * s_border);
+    float sc = fminf((float)w / lw, (float)h / lh);
+    *ow = lw * sc;
+    *oh = lh * sc;
+    *ox = ((float)w - *ow) * 0.5f;
+    *oy = ((float)h - *oh) * 0.5f;
+}
+
+/* Window coordinates to the bordered picture's (0..width+2*border). */
+static void window_to_logical(int mx, int my, float *lx, float *ly)
+{
+    if (s_renderer) {
+        SDL_RenderWindowToLogical(s_renderer, mx, my, lx, ly);
+        return;
+    }
+    int ww, wh;
+    float ox, oy, ow, oh;
+    SDL_GetWindowSize(s_window, &ww, &wh);
+    picture_rect(ww, wh, &ox, &oy, &ow, &oh);
+    *lx = ((float)mx - ox) / ow * (float)(s_width + 2 * s_border);
+    *ly = ((float)my - oy) / oh * (float)(s_height + 2 * s_border);
+}
 
 static void apply_border(void)
 {
@@ -63,8 +96,9 @@ static void choose_pacing(void)
         bool force = e && !strcmp(e, "display");
         double disp = 0.0;
         int idx = SDL_GetWindowDisplayIndex(s_window);
-        bool vsync = SDL_GetRendererInfo(s_renderer, &ri) == 0 &&
-                     (ri.flags & SDL_RENDERER_PRESENTVSYNC);
+        bool vsync = s_gl ? SDL_GL_GetSwapInterval() != 0
+                          : (SDL_GetRendererInfo(s_renderer, &ri) == 0 &&
+                             (ri.flags & SDL_RENDERER_PRESENTVSYNC));
         if (vsync &&
             SDL_GetCurrentDisplayMode(idx < 0 ? 0 : idx, &dm) == 0 &&
             dm.refresh_rate > 0)
@@ -95,33 +129,66 @@ bool platform_init(const char *title, int width, int height, int scale)
     s_width = width;
     s_height = height;
 
+    /* MODEL2_RENDERER=gl draws the 3D with OpenGL (render_gl.c), on a core
+     * 3.3 context of its own rather than through SDL_Renderer. MODEL2_HIDDEN=1
+     * keeps the window unmapped, for a run that only takes screenshots. */
+    bool want_gl = render_gl_requested();
+    uint32_t wflags = SDL_WINDOW_RESIZABLE |
+        (getenv("MODEL2_HIDDEN") ? SDL_WINDOW_HIDDEN : SDL_WINDOW_SHOWN);
+    if (want_gl) {
+        SDL_GL_SetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION, 3);
+        SDL_GL_SetAttribute(SDL_GL_CONTEXT_MINOR_VERSION, 3);
+        SDL_GL_SetAttribute(SDL_GL_CONTEXT_PROFILE_MASK, SDL_GL_CONTEXT_PROFILE_CORE);
+        SDL_GL_SetAttribute(SDL_GL_DOUBLEBUFFER, 1);
+        wflags |= SDL_WINDOW_OPENGL;
+    }
+
     s_window = SDL_CreateWindow(
         title,
         SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED,
         width * scale, height * scale,
-        SDL_WINDOW_SHOWN | SDL_WINDOW_RESIZABLE
+        wflags
     );
     if (!s_window) {
         fprintf(stderr, "[platform] Window creation failed: %s\n", SDL_GetError());
         return false;
     }
 
-    /*
-     * No SDL_RENDERER_ACCELERATED here, deliberately. SDL already tries the
-     * accelerated drivers first when no flag demands one, so asking for it
-     * buys nothing on a desktop - and under SDL_VIDEODRIVER=dummy, which is
-     * how the corpus sweep boots every game without a window, it is the
-     * difference between a software renderer and SDL_CreateRenderer failing
-     * outright. Presentation is not where a Model 2 port spends its time.
-     */
-    s_renderer = SDL_CreateRenderer(s_window, -1,
-        platform_fast_mode() ? 0u : (uint32_t)SDL_RENDERER_PRESENTVSYNC);
-    if (!s_renderer) {
-        fprintf(stderr, "[platform] Renderer creation failed: %s\n", SDL_GetError());
-        return false;
+    if (want_gl) {
+        s_gl = SDL_GL_CreateContext(s_window);
+        if (s_gl && SDL_GL_MakeCurrent(s_window, s_gl) == 0 &&
+            render_gl_init(width, height)) {
+            SDL_GL_SetSwapInterval(platform_fast_mode() ? 0 : 1);
+        } else {
+            fprintf(stderr, "[platform] OpenGL renderer unavailable (%s); "
+                            "using the software renderer\n", SDL_GetError());
+            if (s_gl) { SDL_GL_DeleteContext(s_gl); s_gl = NULL; }
+            SDL_DestroyWindow(s_window);
+            s_window = SDL_CreateWindow(title, SDL_WINDOWPOS_CENTERED,
+                SDL_WINDOWPOS_CENTERED, width * scale, height * scale,
+                wflags & ~(uint32_t)SDL_WINDOW_OPENGL);
+            if (!s_window) return false;
+        }
     }
 
-    SDL_RenderSetLogicalSize(s_renderer, width, height);
+    if (!s_gl) {
+        /*
+         * No SDL_RENDERER_ACCELERATED here, deliberately. SDL already tries the
+         * accelerated drivers first when no flag demands one, so asking for it
+         * buys nothing on a desktop - and under SDL_VIDEODRIVER=dummy, which is
+         * how the corpus sweep boots every game without a window, it is the
+         * difference between a software renderer and SDL_CreateRenderer failing
+         * outright. Presentation is not where a Model 2 port spends its time.
+         */
+        s_renderer = SDL_CreateRenderer(s_window, -1,
+            platform_fast_mode() ? 0u : (uint32_t)SDL_RENDERER_PRESENTVSYNC);
+        if (!s_renderer) {
+            fprintf(stderr, "[platform] Renderer creation failed: %s\n", SDL_GetError());
+            return false;
+        }
+
+        SDL_RenderSetLogicalSize(s_renderer, width, height);
+    }
 
     /*
      * Pacing. The board runs at 57.5 Hz, which no common display does, so
@@ -176,45 +243,47 @@ bool platform_init(const char *title, int width, int height, int scale)
             platform_toggle_fullscreen();
     }
 
-    /*
-     * The framebuffer holds red, green, blue, 0xFF in that byte order, which
-     * is the 32-bit value (0xFF << 24) | (b << 16) | (g << 8) | r - and SDL
-     * names packed formats from the most significant byte down, so that is
-     * ABGR8888.
-     *
-     * It was RGBX8888, which reads the same value as red 0xFF, green from our
-     * blue and blue from our green. Every pixel came out with red at full:
-     * on screen that is a solid red pane with the game showing through it,
-     * tinted. Screenshots were unaffected because the PPM writer takes bytes
-     * 0, 1 and 2 straight off the framebuffer, so the two disagreed and only
-     * the window was wrong.
-     */
-    s_texture = SDL_CreateTexture(s_renderer,
-        SDL_PIXELFORMAT_ABGR8888, SDL_TEXTUREACCESS_STREAMING,
-        width, height);
-    if (!s_texture) {
-        fprintf(stderr, "[platform] Texture creation failed: %s\n", SDL_GetError());
-        return false;
-    }
-
-    /*
-     * Ask SDL what that format means and check it against how the framebuffer
-     * is packed. Getting this wrong is invisible in screenshots - they are
-     * written straight from the framebuffer - so the window can be wrong on
-     * its own, and stay wrong.
-     */
-    {
-        int bpp;
-        Uint32 rm, gm, bm, am;
-
-        if (!SDL_PixelFormatEnumToMasks(SDL_PIXELFORMAT_ABGR8888, &bpp,
-                                        &rm, &gm, &bm, &am) ||
-            bpp != 32 || rm != 0x000000FFu || gm != 0x0000FF00u ||
-            bm != 0x00FF0000u) {
-            fprintf(stderr, "[platform] ERROR: texture format does not match "
-                            "the framebuffer (r=%08X g=%08X b=%08X)\n",
-                    rm, gm, bm);
+    if (!s_gl) {
+        /*
+         * The framebuffer holds red, green, blue, 0xFF in that byte order, which
+         * is the 32-bit value (0xFF << 24) | (b << 16) | (g << 8) | r - and SDL
+         * names packed formats from the most significant byte down, so that is
+         * ABGR8888.
+         *
+         * It was RGBX8888, which reads the same value as red 0xFF, green from our
+         * blue and blue from our green. Every pixel came out with red at full:
+         * on screen that is a solid red pane with the game showing through it,
+         * tinted. Screenshots were unaffected because the PPM writer takes bytes
+         * 0, 1 and 2 straight off the framebuffer, so the two disagreed and only
+         * the window was wrong.
+         */
+        s_texture = SDL_CreateTexture(s_renderer,
+            SDL_PIXELFORMAT_ABGR8888, SDL_TEXTUREACCESS_STREAMING,
+            width, height);
+        if (!s_texture) {
+            fprintf(stderr, "[platform] Texture creation failed: %s\n", SDL_GetError());
             return false;
+        }
+
+        /*
+         * Ask SDL what that format means and check it against how the framebuffer
+         * is packed. Getting this wrong is invisible in screenshots - they are
+         * written straight from the framebuffer - so the window can be wrong on
+         * its own, and stay wrong.
+         */
+        {
+            int bpp;
+            Uint32 rm, gm, bm, am;
+
+            if (!SDL_PixelFormatEnumToMasks(SDL_PIXELFORMAT_ABGR8888, &bpp,
+                                            &rm, &gm, &bm, &am) ||
+                bpp != 32 || rm != 0x000000FFu || gm != 0x0000FF00u ||
+                bm != 0x00FF0000u) {
+                fprintf(stderr, "[platform] ERROR: texture format does not match "
+                                "the framebuffer (r=%08X g=%08X b=%08X)\n",
+                        rm, gm, bm);
+                return false;
+            }
         }
     }
 
@@ -247,6 +316,7 @@ void platform_shutdown(void)
         s_audio_dev = 0;
     }
     gun_evdev_shutdown();
+    if (s_gl) { render_gl_shutdown(); SDL_GL_DeleteContext(s_gl); s_gl = NULL; }
     if (s_texture)  { SDL_DestroyTexture(s_texture);   s_texture = NULL; }
     if (s_renderer) { SDL_DestroyRenderer(s_renderer); s_renderer = NULL; }
     if (s_window)   { SDL_DestroyWindow(s_window);     s_window = NULL; }
@@ -409,20 +479,41 @@ static void pace_log(void)
 
 void platform_present_frame(const uint8_t *framebuffer, int width, int height)
 {
+    if (s_gl && framebuffer) {
+        int dw, dh;
+        float ox, oy, ow, oh;
+        SDL_GL_GetDrawableSize(s_window, &dw, &dh);
+        picture_rect(dw, dh, &ox, &oy, &ow, &oh);
+        render_gl_clear_window(dw, dh, 0);
+        if (s_border) {
+            render_gl_fill_rect((int)ox, (int)(dh - oy - oh), (int)ow, (int)oh, 1);
+            float sc = ow / (float)(s_width + 2 * s_border);
+            ox += s_border * sc; oy += s_border * sc;
+            ow -= 2 * s_border * sc; oh -= 2 * s_border * sc;
+        }
+        render_gl_compose(framebuffer, video_get_front_layer(),
+                          (int)(ox + 0.5f), (int)(dh - oy - oh + 0.5f),
+                          (int)(ow + 0.5f), (int)(oh + 0.5f));
+        SDL_GL_SwapWindow(s_window);
+        pace_log();
+        return;
+    }
     if (!s_texture || !s_renderer || !framebuffer) return;
 
     SDL_UpdateTexture(s_texture, NULL, framebuffer, width * 4);
-    SDL_SetRenderDrawColor(s_renderer, 0, 0, 0, 255);
-    SDL_RenderClear(s_renderer);
-    if (s_border) {
-        SDL_SetRenderDrawColor(s_renderer, 255, 255, 255, 255);
-        SDL_RenderFillRect(s_renderer, NULL);
-        SDL_Rect inner = { s_border, s_border, width, height };
-        SDL_RenderCopy(s_renderer, s_texture, NULL, &inner);
-    } else {
-        SDL_RenderCopy(s_renderer, s_texture, NULL, NULL);
+    {
+        SDL_SetRenderDrawColor(s_renderer, 0, 0, 0, 255);
+        SDL_RenderClear(s_renderer);
+        if (s_border) {
+            SDL_SetRenderDrawColor(s_renderer, 255, 255, 255, 255);
+            SDL_RenderFillRect(s_renderer, NULL);
+            SDL_Rect inner = { s_border, s_border, width, height };
+            SDL_RenderCopy(s_renderer, s_texture, NULL, &inner);
+        } else {
+            SDL_RenderCopy(s_renderer, s_texture, NULL, NULL);
+        }
+        SDL_RenderPresent(s_renderer);
     }
-    SDL_RenderPresent(s_renderer);
     pace_log();
 }
 
@@ -602,7 +693,7 @@ void platform_get_mouse(int *x, int *y, bool *left_button, bool *right_button,
      * in the bars lands outside 0..width, which the game reads as off-screen;
      * so does one on the Sinden border, which sits outside the picture. */
     float lx, ly;
-    SDL_RenderWindowToLogical(s_renderer, mx, my, &lx, &ly);
+    window_to_logical(mx, my, &lx, &ly);
 
     /* An absolute lightgun read directly (gun_evdev.c) says where it points
      * on what it sees as the screen. With the Sinden border on, that is the
@@ -617,8 +708,7 @@ void platform_get_mouse(int *x, int *y, bool *left_button, bool *right_button,
             } else {
                 int ww, wh;
                 SDL_GetWindowSize(s_window, &ww, &wh);
-                SDL_RenderWindowToLogical(s_renderer, (int)(u * ww), (int)(v * wh),
-                                          &lx, &ly);
+                window_to_logical((int)(u * ww), (int)(v * wh), &lx, &ly);
             }
         }
     }
